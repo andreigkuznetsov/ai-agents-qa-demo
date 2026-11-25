@@ -59,6 +59,11 @@ def test_operator_s01_independent_postgres_evidence(
             )
         )
         admin.execute(
+            sql.SQL("GRANT CONNECT ON DATABASE qa_demo TO {}").format(
+                sql.Identifier(username)
+            )
+        )
+        admin.execute(
             sql.SQL("GRANT USAGE ON SCHEMA qa TO {}").format(sql.Identifier(username))
         )
         admin.execute(
