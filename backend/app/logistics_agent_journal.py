@@ -79,6 +79,12 @@ class OperationState:
     checked: bool
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedIdentity:
+    run_id: UUID
+    client_id: str
+
+
 def lock_filename(operation_id: UUID) -> str:
     if type(operation_id) is not UUID:
         raise JournalUnavailable
@@ -145,6 +151,10 @@ class OperationJournal:
 
     def prepare(self, operation_id: UUID, context: TrustedContext) -> None:
         """Called only during trusted preparation of a new operation, never on delivery."""
+        self.reserve(operation_id, PreparedIdentity(context.run_id, context.client_id))
+
+    def reserve(self, operation_id: UUID, identity: PreparedIdentity) -> None:
+        """Persist an allocated identity before any external preparation."""
         lock_filename(operation_id)
         with self._directory() as directory:
             try:
@@ -162,8 +172,44 @@ class OperationJournal:
                 self._require_version(db)
                 db.execute(
                     "INSERT INTO operations (operation_id, run_id, client_id) VALUES (?, ?, ?)",
-                    (str(operation_id), str(context.run_id), context.client_id),
+                    (str(operation_id), str(identity.run_id), identity.client_id),
                 )
+
+    def validate_storage(self) -> None:
+        with self._directory() as directory:
+            try:
+                with storage.file_handle(directory, self.path / _DB):
+                    pass
+            except FileNotFoundError:
+                return
+            with self._connect(directory) as db:
+                self._require_version(db)
+
+    def inspect(self, operation_id: UUID) -> tuple[PreparedIdentity, bool] | None:
+        """Inspect a prior delivery without recreating it or obtaining credentials."""
+        lock_path = self.path / lock_filename(operation_id)
+        with self._directory() as directory:
+            with storage.file_handle(directory, lock_path, create=True) as handle:
+                if not storage.lock(handle):
+                    return None
+                with self._connect(directory) as db:
+                    self._require_version(db)
+                    row = db.execute(
+                        "SELECT run_id, client_id, started FROM operations WHERE operation_id=?",
+                        (str(operation_id),),
+                    ).fetchone()
+                    if row is None or not isinstance(row[1], str):
+                        raise JournalUnavailable
+                    try:
+                        return PreparedIdentity(UUID(row[0]), row[1]), bool(row[2])
+                    except (TypeError, ValueError):
+                        raise JournalUnavailable from None
+
+    def validate_private_file(self, file: Path) -> None:
+        if file.parent != self.path:
+            raise JournalUnavailable
+        with self._directory() as directory, storage.file_handle(directory, file):
+            pass
 
     @staticmethod
     def _require_version(db: sqlite3.Connection) -> None:
