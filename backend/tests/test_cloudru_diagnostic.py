@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import multiprocessing
 import os
 import sys
 from collections.abc import Callable, Iterator
@@ -209,12 +210,18 @@ def private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         path = root / name
         path.write_bytes((value + "\n").encode())
         path.chmod(0o600)
+    _configure(root, monkeypatch)
+    return root
+
+
+def _configure(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform != "linux":
+        raise RuntimeError
     monkeypatch.setattr(d, "ROOT", root)
     monkeypatch.setattr(d, "OWNER", (os.geteuid(), os.getegid()))
     # CI may run on overlay. Exercise real descriptors/permissions, not VDS mount admission.
     monkeypatch.setattr(storage, "_local_filesystem", lambda fd, path: None)
     monkeypatch.setattr(d, "_ext4", lambda fd: None)
-    return root
 
 
 @pytest.mark.parametrize(
@@ -279,10 +286,15 @@ def test_mount_identity(monkeypatch: pytest.MonkeyPatch) -> None:
         d._ext4(4)
 
 
-@pytest.mark.parametrize("phase", ["before", "spent", "sent"])
-def test_crash(private: Path, phase: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    if sys.platform != "linux":
-        pytest.skip("Linux")
+def _child(private: Path, phase: str) -> None:
+    monkeypatch = pytest.MonkeyPatch()
+    _configure(private, monkeypatch)
+    if phase == "busy":
+        assert run(lambda _: pytest.fail("concurrent send")) == d.BLOCKED
+        return
+    if phase == "isolated":
+        _check_isolation()
+        return
     marker = private.parent / "sent"
 
     def send(request: httpx2.Request) -> httpx2.Response:
@@ -298,14 +310,30 @@ def test_crash(private: Path, phase: str, monkeypatch: pytest.MonkeyPatch) -> No
         if phase == "spent":
             os._exit(42)
 
-    pid = os.fork()
-    if pid == 0:
-        try:
-            monkeypatch.setattr(d, "_publish", interrupt)
-            run(send)
-        finally:
-            os._exit(1)
-    assert os.waitpid(pid, 0)[1] == 42 << 8
+    monkeypatch.setattr(d, "_publish", interrupt)
+    run(send)
+    pytest.fail("crash point missed")
+
+
+def _spawn(private: Path, phase: str, expected: int = 0) -> None:
+    process = multiprocessing.get_context("spawn").Process(
+        target=_child, args=(private, phase)
+    )
+    process.start()
+    try:
+        process.join(10)
+        assert process.exitcode == expected
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(5)
+        process.close()
+
+
+@pytest.mark.parametrize("phase", ["before", "spent", "sent"])
+def test_crash(private: Path, phase: str) -> None:
+    _spawn(private, phase, 42)
+    marker = private.parent / "sent"
     assert marker.exists() == (phase == "sent")
     assert not (private / "result.jsonl").exists()
     assert (private / "spent.jsonl").exists() == (phase != "before")
@@ -321,14 +349,7 @@ def test_process_lock(private: Path) -> None:
         return answer()
 
     with d._admission(SHA):
-        pid = os.fork()
-        if pid == 0:
-            try:
-                status = run(send)
-                os._exit(0 if status == d.BLOCKED else 1)
-            finally:
-                os._exit(2)
-        assert os.waitpid(pid, 0)[1] == 0
+        _spawn(private, "busy")
         assert not (private / "spent.jsonl").exists()
     assert run(send) == "OFFLINE_OK"
     original = (private / "result.jsonl").read_bytes()
@@ -338,24 +359,19 @@ def test_process_lock(private: Path) -> None:
 
 
 def test_isolated_process(private: Path) -> None:
-    if sys.platform != "linux":
-        pytest.skip("Linux")
-    pid = os.fork()
-    if pid == 0:
-        paths: list[str] = []
+    _spawn(private, "isolated")
 
-        def audit(event: str, args: tuple[object, ...]) -> None:
-            if event in {"socket.connect", "socket.getaddrinfo", "sqlite3.connect"}:
-                os._exit(3)
-            if event in {"open", "os.listdir"}:
-                paths.append(str(args[0]))
 
-        try:
-            sys.addaudithook(audit)
-            outcome = run(lambda _: answer())
-            if any("operator" in path or "sqlite" in path for path in paths):
-                os._exit(4)
-            os._exit(0 if outcome == "OFFLINE_OK" and "service.key" in paths else 5)
-        finally:
-            os._exit(6)
-    assert os.waitpid(pid, 0)[1] == 0
+def _check_isolation() -> None:
+    paths: list[str] = []
+
+    def audit(event: str, args: tuple[object, ...]) -> None:
+        if event in {"socket.connect", "socket.getaddrinfo", "sqlite3.connect"}:
+            os._exit(3)
+        if event in {"open", "os.listdir"}:
+            paths.append(str(args[0]))
+
+    sys.addaudithook(audit)
+    assert run(lambda _: answer()) == "OFFLINE_OK"
+    assert "service.key" in paths
+    assert not any("operator" in path or "sqlite" in path for path in paths)
