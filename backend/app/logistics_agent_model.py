@@ -112,10 +112,17 @@ class Proposal:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelReceipt:
+    model_id: str
+    response_id_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class ModelReply:
     proposals: tuple[Proposal, ...]
     usage: Usage | None
     text: ModelText | None = None
+    receipt: ModelReceipt | None = None
 
 
 class ModelUnavailable(Exception):

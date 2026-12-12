@@ -4,9 +4,12 @@
   "kind": "implementation",
   "scope": [
     "backend/app/logistics_agent_cli.py",
+    "backend/app/logistics_agent_cloudru.py",
     "backend/app/logistics_agent_executor.py",
     "backend/app/logistics_agent_journal.py",
+    "backend/app/logistics_agent_model.py",
     "backend/app/logistics_agent_observer.py",
+    "backend/tests/test_kt4_cloudru.py",
     "backend/tests/test_kt4_operator.py",
     "backend/tests/test_kt4_operator_integration.py",
     "openspec/changes/kt4-logistics-agent/tasks.md",
@@ -16,8 +19,13 @@
     "scripts/kt4_firstvds/compose.vds.override.yaml",
     "scripts/tests/test_kt4_firstvds_environment.py"
   ],
-  "tasks": ["3.1", "3.4", "3.5"],
+  "tasks": ["3.1", "3.2", "3.4", "3.5"],
   "targets": {
+    "sc003": {
+      "requirement": "AC-LAG-002",
+      "scenario": "SC-LAG-003",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
     "sc010": {
       "requirement": "AC-LAG-005",
       "scenario": "SC-LAG-010",
@@ -26,6 +34,11 @@
     "sc011": {
       "requirement": "AC-LAG-005",
       "scenario": "SC-LAG-011",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc016": {
+      "requirement": "AC-LAG-008",
+      "scenario": "SC-LAG-016",
       "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
     },
     "sc017": {
@@ -94,6 +107,56 @@
       "task": "3.1",
       "target": "sc021",
       "test": "scripts/tests/test_kt4_firstvds_environment.py::TestFirstVDSEnvironment::test_firstvds_rejects_missing_duplicate_or_extra_environment"
+    },
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_kt4_cloudru.py::test_serialized_cloud_profile"
+    },
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_kt4_cloudru.py::test_two_trusted_contexts"
+    },
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_kt4_cloudru.py::test_executor_cloud_policy"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_kt4_cloudru.py::test_executor_cloud_policy"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_kt4_cloudru.py::test_clarify_no_tools"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_kt4_cloudru.py::test_untrusted_response"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_cloudru.py::test_single_request_no_redirect_or_retry"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_cloudru.py::test_no_default_or_unbounded_call"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_cloudru.py::test_six_cloud_calls_only"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_cloudru.py::test_executor_cloud_policy"
     },
     {
       "task": "3.4",
