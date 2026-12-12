@@ -3,6 +3,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -16,8 +17,16 @@ from kt4_executor_support import private_journal_dir as private_journal_dir
 from test_kt4_executor_core import CASE_ID, context, simulator_handler
 from test_kt4_executor_policy import LIMITS, STEPS, reply
 
-from app.logistics_agent_cli import PROFILE, Exit, ScriptedAdmission, main, run
+from app.logistics_agent_cli import (
+    PROFILE,
+    Exit,
+    ScriptedAdmission,
+    _private_report,
+    main,
+    run,
+)
 from app.logistics_agent_events import AttemptEvent, EvidenceContext, JsonlEventSink
+from app.logistics_agent_journal import OperationJournal
 from app.logistics_agent_model import ModelReply
 from app.logistics_agent_observer import (
     S01_CLIENT,
@@ -56,6 +65,22 @@ class ScriptedObserver:
             if len(self.runs) == 2 and self.mode != "mismatch"
             else frozenset(),
         )
+
+
+def test_private_report_is_exclusive_utf8_with_lf(private_journal_dir: Path) -> None:
+    journal = OperationJournal(private_journal_dir)
+    attempt = uuid4()
+    path = private_journal_dir / f"{attempt.hex}.jsonl"
+    line = '{"status":"проверка"}\n'
+    with _private_report(journal, attempt) as report:
+        report.write(line)
+
+    with pytest.raises(FileExistsError), _private_report(journal, attempt):
+        pytest.fail("The existing private report must not be reopened")
+
+    assert path.read_bytes() == line.encode("utf-8")
+    if sys.platform == "linux":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def scripted_admission(

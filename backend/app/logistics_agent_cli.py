@@ -4,6 +4,7 @@ import hashlib
 import logging
 import math
 import os
+import sys
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -90,7 +91,7 @@ def wire_logging_enabled(extra_loggers: tuple[str, ...]) -> bool:
 def _private_report(journal: OperationJournal, attempt_id: UUID) -> Iterator[TextIO]:
     report_path = journal.path / f"{attempt_id.hex}.jsonl"
     flags = os.O_CREAT | os.O_EXCL | os.O_RDWR
-    if os.name == "nt":
+    if sys.platform == "win32":
         flags |= os.O_BINARY
     fd = os.open(report_path, flags, 0o600)
     with os.fdopen(fd, "r+", encoding="utf-8", newline="\n") as report:

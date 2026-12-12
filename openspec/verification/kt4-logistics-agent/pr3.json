@@ -42,6 +42,11 @@
     {
       "task": "3.4",
       "target": "sc021",
+      "test": "backend/tests/test_kt4_operator.py::test_private_report_is_exclusive_utf8_with_lf"
+    },
+    {
+      "task": "3.4",
+      "target": "sc021",
       "test": "backend/tests/test_kt4_operator.py::test_operator_blocks_wire_logging_before_io"
     },
     {
