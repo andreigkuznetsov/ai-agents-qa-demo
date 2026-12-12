@@ -140,6 +140,11 @@
     },
     {
       "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_kt4_cloudru.py::test_invalid_usage_rejects_proposal"
+    },
+    {
+      "task": "3.2",
       "target": "sc017",
       "test": "backend/tests/test_kt4_cloudru.py::test_single_request_no_redirect_or_retry"
     },

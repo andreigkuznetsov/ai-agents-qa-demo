@@ -206,6 +206,9 @@ BAD_RESPONSES: tuple[dict[str, object], ...] = (
             }
         ]
     },
+)
+
+INVALID_USAGE: tuple[dict[str, object], ...] = (
     {"usage": {"prompt_tokens": True, "completion_tokens": 1}},
     {"usage": {"prompt_tokens": 1537, "completion_tokens": 1}},
     {"usage": {"prompt_tokens": 1, "completion_tokens": 513}},
@@ -234,6 +237,16 @@ def test_untrusted_response(raw: bytes) -> None:
         asyncio.run(model(lambda _: httpx2.Response(200, content=raw)).propose(ORDER))
 
 
+@pytest.mark.parametrize("change", INVALID_USAGE)
+def test_invalid_usage_rejects_proposal(change: dict[str, object]) -> None:
+    reply = asyncio.run(
+        model(lambda _: httpx2.Response(200, json=answer(tool(), **change))).propose(
+            ORDER
+        )
+    )
+    assert reply.usage is None and reply.proposals == (Proposal("", {}),)
+
+
 def test_no_default_or_unbounded_call() -> None:
     def denied(_: httpx2.Request) -> httpx2.Response:
         pytest.fail("unexpected external call")
@@ -251,6 +264,12 @@ def test_no_default_or_unbounded_call() -> None:
                 input_bound=len,
                 test_transport=httpx2.MockTransport(denied),
             )
+
+    def unavailable(_: bytes) -> int:
+        raise RuntimeError(PRIVATE)
+
+    with pytest.raises(ModelUnavailable, match="^INPUT_LIMIT$"):
+        asyncio.run(model(denied, unavailable).propose(ORDER))
     for value in (0, -1, True, 1537):
         with pytest.raises(ModelUnavailable, match="INPUT_LIMIT"):
             asyncio.run(model(denied, lambda _: value).propose(ORDER))
@@ -283,6 +302,7 @@ def test_missing_usage_holds_full_reserve() -> None:
         "none",
         "override",
         "batch",
+        "batch_bad_usage",
         "wrong",
         "extra",
         "duplicate",
@@ -316,6 +336,8 @@ def test_executor_cloud_policy(
             match attack:
                 case "override":
                     response = answer({**tool(name), "Authorization": PRIVATE})
+                case "batch_bad_usage":
+                    response = answer(tool(name), tool("get_order"), usage={})
                 case "batch":
                     response = answer(tool(name), tool("get_order"))
                 case "wrong":
@@ -378,8 +400,10 @@ def test_executor_cloud_policy(
     )
     assert result.outcome == ("CREATED" if attack == "none" else "REJECTED")
     final = json.loads(stream.getvalue().splitlines()[-1])
-    assert final["tool_attempts"] == (5 if attack == "batch" else 4)
+    assert final["tool_attempts"] == (5 if attack.startswith("batch") else 4)
     assert final["model_calls"] == 4
+    if attack == "batch_bad_usage":
+        assert final["held_synthetic_cost"] == LIMIT.max_charge
     for secret in (
         trusted.bearer,
         trusted.client_id,
@@ -450,6 +474,31 @@ def test_two_trusted_contexts(private_journal_dir: Path) -> None:
     for c in clients:
         for secret in (c.client_id, c.bearer, str(c.run_id), dsn, KEY):
             assert secret.encode() not in b"".join(observed)
+
+
+@pytest.mark.parametrize("phase", ["count", "response"])
+def test_deadline_includes_token_count(
+    phase: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 0.0
+    attempts = 0
+    monkeypatch.setattr("app.logistics_agent_cloudru.monotonic", lambda: now)
+
+    def count(_: bytes) -> int:
+        nonlocal now
+        now = 5.0 if phase == "count" else 4.0
+        return 1200
+
+    def send(req: httpx2.Request) -> httpx2.Response:
+        nonlocal now, attempts
+        attempts += 1
+        assert req.extensions["timeout"]["read"] == 1.0
+        now = 5.1
+        return httpx2.Response(200, json=answer(tool()))
+
+    with pytest.raises(ModelUnavailable, match="^CLOUD_TIMEOUT$"):
+        asyncio.run(model(send, count).propose(ORDER))
+    assert attempts == int(phase == "response")
 
 
 def test_six_cloud_calls_only() -> None:

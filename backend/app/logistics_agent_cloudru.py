@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from time import monotonic
 
 import httpx2
 
@@ -118,19 +119,27 @@ def _reply(raw: bytes, request: ModelInput) -> ModelReply:
     ):
         raise ValueError
     receipt = ModelReceipt(MODEL_ID, hashlib.sha256(identifier.encode()).hexdigest())
-    usage = _usage(data.get("usage"), request)
     choice = _object(choices[0])
     message = _object(choice.get("message"))
     calls = message.get("tool_calls")
     content = message.get("content")
-    if (
-        message.get("role") != "assistant"
-        or message.get("function_call") is not None
-        or message.get("refusal") is not None
-    ):
-        raise ValueError
+    valid_message = (
+        message.get("role") == "assistant"
+        and message.get("function_call") is None
+        and message.get("refusal") is None
+    )
+    try:
+        usage = _usage(data.get("usage"), request)
+    except ValueError:
+        # Keep the full reservation and reject every identifiable proposal.
+        usage = None
+        valid_message = False
     if calls is None or calls == []:
-        if choice.get("finish_reason") != "stop" or not isinstance(content, str):
+        if (
+            not valid_message
+            or choice.get("finish_reason") != "stop"
+            or not isinstance(content, str)
+        ):
             raise ValueError
         return ModelReply((), usage, ModelText(content), receipt)
 
@@ -139,7 +148,8 @@ def _reply(raw: bytes, request: ModelInput) -> ModelReply:
     # Preserve rejected proposal counts for CallBudget. Never forward untrusted
     # names or arguments, even the first valid item of a rejected batch.
     if (
-        len(calls) == 1
+        valid_message
+        and len(calls) == 1
         and choice.get("finish_reason") == "tool_calls"
         and content in (None, "")
     ):
@@ -176,33 +186,47 @@ class CloudRuModel:
         if type(request) is not ModelInput:
             raise ModelUnavailable("INVALID_MODEL_INPUT")
         try:
+            deadline = monotonic() + request.deadline_remaining_ms / 1000
+
+            def remaining() -> float:
+                seconds = deadline - monotonic()
+                if seconds <= 0:
+                    raise TimeoutError
+                return seconds
+
             payload = _payload(request)
-            bound = self.input_bound(payload)
+            try:
+                bound = self.input_bound(payload)
+            except Exception:
+                raise ModelUnavailable("INPUT_LIMIT") from None
             if type(bound) is not int or not 0 < bound <= request.max_input_tokens:
                 raise ModelUnavailable("INPUT_LIMIT")
-            timeout = request.deadline_remaining_ms / 1000
             async with (
-                asyncio.timeout(timeout),
+                asyncio.timeout(remaining()),
                 httpx2.AsyncClient(
                     transport=self.test_transport
                     if self.test_transport is not None
                     else httpx2.AsyncHTTPTransport(retries=0, trust_env=False),
                     follow_redirects=False,
                     trust_env=False,
-                    timeout=timeout,
+                    timeout=remaining(),
                 ) as client,
             ):
                 response = await client.post(
                     ENDPOINT,
                     content=payload,
+                    timeout=remaining(),
                     headers={
                         "Authorization": "Bearer " + self.api_key,
                         "Content-Type": "application/json",
                     },
                 )
+            remaining()
             if response.status_code != 200:
                 raise ModelUnavailable(f"CLOUD_HTTP_{response.status_code}")
-            return _reply(response.content, request)
+            reply = _reply(response.content, request)
+            remaining()
+            return reply
         except (TimeoutError, httpx2.TimeoutException):
             raise ModelUnavailable("CLOUD_TIMEOUT") from None
         except (httpx2.HTTPError, OSError, ValueError, RecursionError, OverflowError):
