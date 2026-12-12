@@ -112,19 +112,30 @@ def _record(report: TextIO, row: ReportRow) -> None:
         raise
 
 
-def _finish(
-    report: TextIO, status: Exit, code: str, **fields: str | bool | int | None
-) -> Exit:
-    _record(
-        report,
-        {"event": "OPERATOR_FINISHED", "status": status.name, "code": code, **fields},
-    )
-    return status
+@dataclass(frozen=True, slots=True)
+class _AttemptReport:
+    stream: TextIO
+    attempt_id: UUID
+
+    def finish(
+        self, status: Exit, code: str, **fields: str | bool | int | None
+    ) -> Exit:
+        _record(
+            self.stream,
+            {
+                **fields,
+                "event": "OPERATOR_FINISHED",
+                "attempt_id": str(self.attempt_id),
+                "status": status.name,
+                "code": code,
+            },
+        )
+        return status
 
 
 async def _run_new(
     journal: OperationJournal,
-    report: TextIO,
+    report: _AttemptReport,
     admission: ScriptedAdmission,
     operation_id: UUID,
     run_id: UUID,
@@ -133,12 +144,12 @@ async def _run_new(
         identity = PreparedIdentity(run_id, S01_CLIENT)
         journal.reserve(operation_id, identity)
     except JournalUnavailable:
-        return _finish(report, Exit.BLOCKED_PRECONDITION, "JOURNAL_UNAVAILABLE")
+        return report.finish(Exit.BLOCKED_PRECONDITION, "JOURNAL_UNAVAILABLE")
     try:
         async with asyncio.timeout(admission.http_timeout):
             context, transport = await admission.prepare(run_id, admission.fixture)
     except (PreparationUnavailable, OSError):
-        return _finish(report, Exit.INCONCLUSIVE, "PREPARATION_UNAVAILABLE")
+        return report.finish(Exit.INCONCLUSIVE, "PREPARATION_UNAVAILABLE")
     if (
         type(context) is not TrustedContext
         or context.run_id != identity.run_id
@@ -146,30 +157,34 @@ async def _run_new(
         or context.reference_year != 2026
         or not isinstance(transport, (httpx2.ASGITransport, httpx2.MockTransport))
     ):
-        return _finish(report, Exit.FAIL, "CONTEXT_MISMATCH")
+        return report.finish(Exit.FAIL, "CONTEXT_MISMATCH")
 
     try:
         before = await admission.observer.snapshot(run_id)
     except ObserverUnavailable:
-        return _finish(report, Exit.INCONCLUSIVE, "OBSERVER_UNAVAILABLE")
+        return report.finish(Exit.INCONCLUSIVE, "OBSERVER_UNAVAILABLE")
     if not before.has_baseline():
-        return _finish(report, Exit.FAIL, "S01_BASELINE_MISMATCH")
+        return report.finish(Exit.FAIL, "S01_BASELINE_MISMATCH")
     executor = OperationExecutor(
         journal,
         admission.http_timeout,
-        (JsonlEventSink(report), admission.evidence),
+        (JsonlEventSink(report.stream), admission.evidence),
         ScenarioModel(admission.replies),
         admission.limits,
     )
     result = await executor.execute(
-        operation_id, context, PROMPT, test_transport=transport
+        operation_id,
+        context,
+        PROMPT,
+        attempt_id=report.attempt_id,
+        test_transport=transport,
     )
     if result.evidence_incomplete or result.diagnostics_unavailable:
-        return _finish(report, Exit.INCONCLUSIVE, "EXECUTOR_EVIDENCE_INCOMPLETE")
+        return report.finish(Exit.INCONCLUSIVE, "EXECUTOR_EVIDENCE_INCOMPLETE")
     try:
         after = await admission.observer.snapshot(run_id)
     except ObserverUnavailable:
-        return _finish(report, Exit.INCONCLUSIVE, "OBSERVER_UNAVAILABLE")
+        return report.finish(Exit.INCONCLUSIVE, "OBSERVER_UNAVAILABLE")
     evidence = compare(before, after, result.case_id)
     fields = {
         "new_cases": evidence.new_cases,
@@ -178,10 +193,10 @@ async def _run_new(
         "expected_case_confirmed": evidence.expected_case_confirmed,
     }
     if result.outcome in {"UNKNOWN", "BUSY"}:
-        return _finish(report, Exit.INCONCLUSIVE, "EXECUTOR_UNCONFIRMED", **fields)
+        return report.finish(Exit.INCONCLUSIVE, "EXECUTOR_UNCONFIRMED", **fields)
     if result.outcome != "CREATED" or not evidence.passed:
-        return _finish(report, Exit.FAIL, "S01_EVIDENCE_MISMATCH", **fields)
-    return _finish(report, Exit.PASS, "SCRIPTED_S01_CONFIRMED", **fields)
+        return report.finish(Exit.FAIL, "S01_EVIDENCE_MISMATCH", **fields)
+    return report.finish(Exit.PASS, "SCRIPTED_S01_CONFIRMED", **fields)
 
 
 async def run(
@@ -197,7 +212,8 @@ async def run(
         return Exit.BLOCKED_PRECONDITION
 
     try:
-        with _private_report(journal, attempt_id) as report:
+        with _private_report(journal, attempt_id) as stream:
+            report = _AttemptReport(stream, attempt_id)
             operation_id = resume if resume is not None else uuid4()
             admitted = (
                 profile == PROFILE
@@ -213,21 +229,20 @@ async def run(
                 "admitted": bool(admitted and resume is None),
             }
             if resume is not None:
-                _record(report, entry)
+                _record(report.stream, entry)
                 recorded_start = True
                 if profile != PROFILE:
-                    return _finish(
-                        report, Exit.BLOCKED_PRECONDITION, "PROFILE_UNAVAILABLE"
+                    return report.finish(
+                        Exit.BLOCKED_PRECONDITION, "PROFILE_UNAVAILABLE"
                     )
                 try:
                     previous = journal.inspect(resume)
                 except JournalUnavailable:
-                    return _finish(report, Exit.INCONCLUSIVE, "RECOVERY_UNAVAILABLE")
+                    return report.finish(Exit.INCONCLUSIVE, "RECOVERY_UNAVAILABLE")
                 if previous is None:
-                    return _finish(report, Exit.INCONCLUSIVE, "OPERATION_BUSY")
+                    return report.finish(Exit.INCONCLUSIVE, "OPERATION_BUSY")
                 identity, started = previous
-                return _finish(
-                    report,
+                return report.finish(
                     Exit.INCONCLUSIVE,
                     "RECOVERY_REQUIRES_ORIGINAL_EVIDENCE",
                     run_id=str(identity.run_id),
@@ -235,9 +250,9 @@ async def run(
                 )
 
             if not admitted or admission is None:
-                _record(report, entry)
-                return _finish(
-                    report, Exit.BLOCKED_PRECONDITION, "OPERATOR_PREFLIGHT_BLOCKED"
+                _record(report.stream, entry)
+                return report.finish(
+                    Exit.BLOCKED_PRECONDITION, "OPERATOR_PREFLIGHT_BLOCKED"
                 )
             run_id = RunStore.new_id()
             entry.update(
@@ -247,7 +262,7 @@ async def run(
                 fixture_sha256=admission.fixture_sha256,
                 prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest(),
             )
-            _record(report, entry)
+            _record(report.stream, entry)
             recorded_start = True
             return await _run_new(journal, report, admission, operation_id, run_id)
     except (OSError, ValueError, JournalUnavailable):

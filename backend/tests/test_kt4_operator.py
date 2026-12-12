@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import io
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 from uuid import UUID, uuid4
 
 import httpx2
@@ -20,12 +22,14 @@ from test_kt4_executor_policy import LIMITS, STEPS, reply
 from app.logistics_agent_cli import (
     PROFILE,
     Exit,
+    PreparationUnavailable,
     ScriptedAdmission,
     _private_report,
     main,
     run,
 )
 from app.logistics_agent_events import AttemptEvent, EvidenceContext, JsonlEventSink
+from app.logistics_agent_executor import OperationExecutor
 from app.logistics_agent_journal import OperationJournal
 from app.logistics_agent_model import ModelReply
 from app.logistics_agent_observer import (
@@ -95,6 +99,8 @@ def scripted_admission(
     ) -> tuple[TrustedContext, httpx2.MockTransport]:
         assert fixture == source
         visits.append(run_id)
+        if mode == "preparation_error":
+            raise PreparationUnavailable("private-preparation-detail")
         if mode == "interrupted":
             os._exit(77)
         return (
@@ -119,10 +125,20 @@ def scripted_admission(
 
 
 def reports(path: Path) -> list[list[dict[str, object]]]:
-    return [
-        [json.loads(line) for line in report.read_text(encoding="utf-8").splitlines()]
-        for report in sorted(path.glob("*.jsonl"))
-    ]
+    attempts = []
+    for report in sorted(path.glob("*.jsonl")):
+        rows = [
+            json.loads(line) for line in report.read_text(encoding="utf-8").splitlines()
+        ]
+        assert rows and {row["attempt_id"] for row in rows} == {
+            str(UUID(hex=report.stem))
+        }
+        assert rows[0]["event"] == "OPERATOR_STARTED"
+        assert report.stem == UUID(rows[0]["attempt_id"]).hex
+        if sys.platform == "linux":
+            assert stat.S_IMODE(report.stat().st_mode) == 0o600
+        attempts.append(rows)
+    return attempts
 
 
 def invoke(
@@ -159,6 +175,7 @@ def launch() -> int:
     ("mode", "exit_code"),
     [
         ("normal", Exit.PASS),
+        ("preparation_error", Exit.INCONCLUSIVE),
         ("mismatch", Exit.FAIL),
         ("blocked", Exit.BLOCKED_PRECONDITION),
         ("unavailable", Exit.INCONCLUSIVE),
@@ -173,6 +190,17 @@ def test_operator_exit_codes(
     [attempt] = reports(private_journal_dir)
     assert attempt[0]["admitted"] == (exit_code != Exit.BLOCKED_PRECONDITION)
     assert attempt[-1]["status"] == exit_code.name
+    assert attempt[-1]["event"] == "OPERATOR_FINISHED"
+    if mode in ("blocked", "preparation_error"):
+        assert len(attempt) == 2
+    if mode == "normal":
+        assert [row["phase"] for row in attempt[1:-1]] == [
+            "STARTED",
+            "PERMIT_CONSUMED",
+            "POST_OBSERVED",
+            "FINISHED",
+        ]
+    assert "private-preparation-detail" not in json.dumps(attempt)
 
 
 def test_operator_entrypoint_rejects_credential_argument(
@@ -261,6 +289,7 @@ def test_operator_recovers_interrupted_attempt_without_calls(
 ) -> None:
     crashed = invoke("interrupted", private_journal_dir)
     assert crashed.returncode == 77
+    assert not crashed.stdout and not crashed.stderr
     [first] = reports(private_journal_dir)
     assert [event["event"] for event in first] == ["OPERATOR_STARTED"]
     resumed = invoke(
@@ -331,7 +360,15 @@ def test_operator_sink_failure_excludes_pass(
     assert ("POST", "/cases") in calls
     [attempt] = reports(private_journal_dir)
     assert attempt[-1]["code"] == "EXECUTOR_EVIDENCE_INCOMPLETE"
-    assert "synthetic-private-sink-error" not in capsys.readouterr().err
+    output = capsys.readouterr()
+    assert not output.out
+    assert json.loads(output.err) == {
+        "code": "OPERATION_EVIDENCE_INCOMPLETE",
+        "operation_id": attempt[0]["operation_id"],
+        "journal_available": True,
+        "event_sink_available": False,
+    }
+    assert "synthetic-private-sink-error" not in output.err + json.dumps(attempt)
 
 
 def test_operator_report_sync_failure_has_no_pass(
@@ -356,3 +393,156 @@ def test_operator_report_sync_failure_has_no_pass(
     assert calls == 2
     [attempt] = reports(private_journal_dir)
     assert all(event.get("status") != "PASS" for event in attempt)
+
+
+def test_unknown_attempt_and_redelivery(
+    private_journal_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[tuple[str, str]] = []
+    read = simulator_handler(calls)
+    generated: list[int] = []
+    keys: list[str] = []
+    bearer = "synthetic-bearer-marker"
+    key = "synthetic-private-key-marker-000000000000000"
+    detail = "synthetic-private-response-marker"
+
+    def generate(size: int) -> str:
+        generated.append(size)
+        return key
+
+    def send(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST" or request.url.path.endswith("/case-result"):
+            calls.append((request.method, request.url.path))
+            keys.append(request.headers["idempotency-key"])
+            if request.method == "POST":
+                raise httpx2.ReadError(detail)
+            return httpx2.Response(200, json={"outcome": "NOT_FOUND", "case": None})
+        return read(request)
+
+    trusted = replace(context(), client_id=S01_CLIENT, bearer=bearer)
+    visits: list[UUID] = []
+
+    async def prepare(
+        run_id: UUID, _: bytes
+    ) -> tuple[TrustedContext, httpx2.MockTransport]:
+        visits.append(run_id)
+        return replace(trusted, run_id=run_id), httpx2.MockTransport(send)
+
+    monkeypatch.setattr("app.logistics_agent_journal.secrets.token_urlsafe", generate)
+    admission = replace(scripted_admission("mismatch", [], []), prepare=prepare)
+    path = private_journal_dir
+    assert asyncio.run(run(path, PROFILE, None, admission)) == Exit.INCONCLUSIVE
+    [first] = reports(path)
+    assert [r["phase"] for r in first[1:-1]] == [
+        "STARTED",
+        "PERMIT_CONSUMED",
+        "POST_OBSERVED",
+        "CHECK_CONSUMED",
+        "FINISHED",
+    ]
+    assert first[-2]["outcome"] == "UNKNOWN"
+    assert first[-1]["status"] == "INCONCLUSIVE"
+    assert calls[-2:] == [("POST", "/cases"), ("GET", "/orders/order-001/case-result")]
+    assert len(calls) == 5 and keys == [key, key]
+    previous_calls = calls.copy()
+    [original] = path.glob("*.jsonl")
+    content = original.read_bytes()
+    operation = UUID(str(first[0]["operation_id"]))
+    journal = OperationJournal(path)
+    with journal.ownership(operation, replace(trusted, run_id=visits[0])) as owned:
+        assert owned is not None
+        state = owned.read()
+        assert state.consumed and state.checked and state.case_id is None
+
+    assert asyncio.run(run(path, PROFILE, operation, admission)) == Exit.INCONCLUSIVE
+    assert original.read_bytes() == content
+    attempts = reports(path)
+    assert len(attempts) == 2
+    [resume] = [rows for rows in attempts if rows != first]
+    assert [r["event"] for r in resume] == ["OPERATOR_STARTED", "OPERATOR_FINISHED"]
+    assert resume[0]["attempt_id"] != first[0]["attempt_id"]
+    assert resume[0]["operation_id"] == str(operation)
+    assert resume[-1]["run_id"] == first[0]["run_id"] == str(visits[0])
+    assert resume[-1]["status"] == "INCONCLUSIVE" and resume[-1]["executor_started"]
+    assert calls == previous_calls and len(visits) == len(generated) == 1
+    with journal.ownership(operation, replace(trusted, run_id=visits[0])) as owned:
+        assert owned is not None and owned.read() == state
+    output = capsys.readouterr()
+    assert not output.out and not output.err
+    for marker in (bearer, key, detail):
+        if marker in json.dumps(attempts):
+            pytest.fail("Sensitive material in report", pytrace=False)
+
+
+def test_group_independent_attempts(private_journal_dir: Path) -> None:
+    for mode in ("normal", "mismatch"):
+        admission = scripted_admission(mode, [], [])
+        expected = Exit.PASS if mode == "normal" else Exit.FAIL
+        assert (
+            asyncio.run(run(private_journal_dir, PROFILE, None, admission)) == expected
+        )
+    attempts = reports(private_journal_dir)
+    grouped: dict[str, list[dict[str, object]]] = {}
+    for rows in attempts:
+        for row in rows:
+            grouped.setdefault(str(row["attempt_id"]), []).append(row)
+    assert len(grouped) == 2 and list(grouped.values()) == attempts
+    for field in ("operation_id", "run_id"):
+        assert len({rows[0][field] for rows in attempts}) == 2
+        for rows in grouped.values():
+            assert all(row[field] == rows[0][field] for row in rows[:-1])
+    assert {rows[-1]["status"] for rows in attempts} == {"PASS", "FAIL"}
+
+
+@pytest.mark.parametrize("invalid", [None, False, 0, "synthetic-invalid-id"])
+def test_invalid_attempt_before_io(private_journal_dir: Path, invalid: object) -> None:
+    def forbidden_clock() -> float:
+        pytest.fail("Budget started before identifier validation")
+
+    executor = OperationExecutor(
+        OperationJournal(private_journal_dir), 2, clock=forbidden_clock
+    )
+    with pytest.raises(TypeError, match="^INVALID_ATTEMPT_ID$"):
+        asyncio.run(
+            executor.execute(uuid4(), context(), "", attempt_id=cast(UUID, invalid))
+        )
+    assert not list(private_journal_dir.iterdir())
+
+
+def test_direct_executor_generates_attempt_ids(private_journal_dir: Path) -> None:
+    journal = OperationJournal(private_journal_dir)
+    operation, trusted = uuid4(), context()
+    journal.prepare(operation, trusted)
+    with io.StringIO() as stream:
+        executor = OperationExecutor(
+            journal, 2, (JsonlEventSink(stream), EvidenceContext(uuid4(), "a" * 40))
+        )
+        for _ in range(2):
+            asyncio.run(executor.execute(operation, trusted, ""))
+        stream.seek(0)
+        rows = [json.loads(line) for line in stream]
+    assert [r["phase"] for r in rows] == ["STARTED", "FINISHED"] * 2
+    a, b, c, d = (UUID(row["attempt_id"]) for row in rows)
+    assert a == b and c == d and a != c
+
+
+def test_cli_attempt_collision(
+    private_journal_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = uuid4()
+    journal = OperationJournal(private_journal_dir)
+    with _private_report(journal, attempt) as stream:
+        stream.write("original\n")
+    monkeypatch.setattr("app.logistics_agent_cli.uuid4", lambda: attempt)
+    visits: list[UUID] = []
+    calls: list[tuple[str, str]] = []
+    admission = scripted_admission("normal", visits, calls)
+    assert (
+        asyncio.run(run(private_journal_dir, PROFILE, None, admission))
+        == Exit.BLOCKED_PRECONDITION
+    )
+    assert not visits and not calls
+    [original] = private_journal_dir.iterdir()
+    assert original.read_bytes() == b"original\n"

@@ -4,6 +4,7 @@
   "kind": "implementation",
   "scope": [
     "backend/app/logistics_agent_cli.py",
+    "backend/app/logistics_agent_executor.py",
     "backend/app/logistics_agent_journal.py",
     "backend/app/logistics_agent_observer.py",
     "backend/tests/test_kt4_operator.py",
@@ -35,6 +36,16 @@
     "sc018": {
       "requirement": "AC-LAG-009",
       "scenario": "SC-LAG-018",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc019": {
+      "requirement": "AC-LAG-010",
+      "scenario": "SC-LAG-019",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc020": {
+      "requirement": "AC-LAG-010",
+      "scenario": "SC-LAG-020",
       "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
     },
     "sc021": {
@@ -123,6 +134,51 @@
       "task": "3.5",
       "target": "sc018",
       "test": "backend/tests/test_kt4_operator.py::test_operator_spend_reserve_and_history"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_exit_codes"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_unknown_attempt_and_redelivery"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_invalid_attempt_before_io"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_direct_executor_generates_attempt_ids"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_sink_failure_excludes_pass"
+    },
+    {
+      "task": "3.5",
+      "target": "sc020",
+      "test": "backend/tests/test_kt4_operator.py::test_group_independent_attempts"
+    },
+    {
+      "task": "3.5",
+      "target": "sc020",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_recovers_interrupted_attempt_without_calls"
+    },
+    {
+      "task": "3.5",
+      "target": "sc020",
+      "test": "backend/tests/test_kt4_operator.py::test_cli_attempt_collision"
+    },
+    {
+      "task": "3.5",
+      "target": "sc020",
+      "test": "backend/tests/test_kt4_operator.py::test_unknown_attempt_and_redelivery"
     }
   ]
 }
