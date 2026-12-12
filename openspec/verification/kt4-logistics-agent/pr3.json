@@ -3,15 +3,18 @@
   "issue": 25,
   "kind": "implementation",
   "scope": [
+    "backend/app/cloudru_diagnostic.py",
     "backend/app/logistics_agent_cli.py",
     "backend/app/logistics_agent_cloudru.py",
     "backend/app/logistics_agent_executor.py",
     "backend/app/logistics_agent_journal.py",
     "backend/app/logistics_agent_model.py",
     "backend/app/logistics_agent_observer.py",
+    "backend/tests/test_cloudru_diagnostic.py",
     "backend/tests/test_kt4_cloudru.py",
     "backend/tests/test_kt4_operator.py",
     "backend/tests/test_kt4_operator_integration.py",
+    "docs/development/kt4-cloudru-diagnostic.md",
     "openspec/changes/kt4-logistics-agent/tasks.md",
     "openspec/verification/kt4-logistics-agent/firstvds-3.1.md",
     "openspec/verification/kt4-logistics-agent/pr3.json",
@@ -73,6 +76,26 @@
     }
   },
   "links": [
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_cloudru_diagnostic.py::test_exact_request"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_cloudru_diagnostic.py::test_rejected_or_unknown"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic.py::test_deadline_before_http"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic.py::test_rejected_or_unknown"
+    },
     {
       "task": "3.1",
       "target": "sc010",
