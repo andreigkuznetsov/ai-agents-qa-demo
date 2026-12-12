@@ -8,6 +8,8 @@
     "backend/app/logistics_agent_observer.py",
     "backend/tests/test_kt4_operator.py",
     "backend/tests/test_kt4_operator_integration.py",
+    "openspec/changes/kt4-logistics-agent/tasks.md",
+    "openspec/verification/kt4-logistics-agent/firstvds-3.1.md",
     "openspec/verification/kt4-logistics-agent/pr3.json",
     "scripts/kt4_firstvds/check_environment.py",
     "scripts/kt4_firstvds/compose.vds.override.yaml",
@@ -15,6 +17,16 @@
   ],
   "tasks": ["3.1", "3.4", "3.5"],
   "targets": {
+    "sc010": {
+      "requirement": "AC-LAG-005",
+      "scenario": "SC-LAG-010",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc011": {
+      "requirement": "AC-LAG-005",
+      "scenario": "SC-LAG-011",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
     "sc017": {
       "requirement": "AC-LAG-009",
       "scenario": "SC-LAG-017",
@@ -29,9 +41,34 @@
       "requirement": "AC-LAG-011",
       "scenario": "SC-LAG-021",
       "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc022": {
+      "requirement": "AC-LAG-011",
+      "scenario": "SC-LAG-022",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
     }
   },
   "links": [
+    {
+      "task": "3.1",
+      "target": "sc010",
+      "manual": "openspec/verification/kt4-logistics-agent/firstvds-3.1.md"
+    },
+    {
+      "task": "3.1",
+      "target": "sc011",
+      "manual": "openspec/verification/kt4-logistics-agent/firstvds-3.1.md"
+    },
+    {
+      "task": "3.1",
+      "target": "sc021",
+      "manual": "openspec/verification/kt4-logistics-agent/firstvds-3.1.md"
+    },
+    {
+      "task": "3.1",
+      "target": "sc022",
+      "manual": "openspec/verification/kt4-logistics-agent/firstvds-3.1.md"
+    },
     {
       "task": "3.1",
       "target": "sc021",
