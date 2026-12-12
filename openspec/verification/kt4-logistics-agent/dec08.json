@@ -1,0 +1,47 @@
+{
+  "change_id": "kt4-logistics-agent",
+  "issue": 25,
+  "kind": "implementation",
+  "scope": [
+    "docs/development/kt4-dec08-cloudru.md",
+    "openspec/verification/kt4-logistics-agent/dec08-review.md",
+    "openspec/verification/kt4-logistics-agent/dec08.json"
+  ],
+  "tasks": [
+    "3.2"
+  ],
+  "targets": {
+    "sc003": {
+      "requirement": "AC-LAG-002",
+      "scenario": "SC-LAG-003",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc016": {
+      "requirement": "AC-LAG-008",
+      "scenario": "SC-LAG-016",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc017": {
+      "requirement": "AC-LAG-009",
+      "scenario": "SC-LAG-017",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    }
+  },
+  "links": [
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "manual": "openspec/verification/kt4-logistics-agent/dec08-review.md"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "manual": "openspec/verification/kt4-logistics-agent/dec08-review.md"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "manual": "openspec/verification/kt4-logistics-agent/dec08-review.md"
+    }
+  ]
+}
