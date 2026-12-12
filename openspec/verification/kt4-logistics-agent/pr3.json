@@ -72,17 +72,17 @@
     {
       "task": "3.1",
       "target": "sc021",
-      "test": "scripts/tests/test_kt4_firstvds_environment.py::test_firstvds_requires_compose_path_instead_of_inherited_path"
+      "test": "scripts/tests/test_kt4_firstvds_environment.py::TestFirstVDSEnvironment::test_firstvds_requires_compose_path_instead_of_inherited_path"
     },
     {
       "task": "3.1",
       "target": "sc021",
-      "test": "scripts/tests/test_kt4_firstvds_environment.py::test_firstvds_rejects_noncanonical_path"
+      "test": "scripts/tests/test_kt4_firstvds_environment.py::TestFirstVDSEnvironment::test_firstvds_rejects_noncanonical_path"
     },
     {
       "task": "3.1",
       "target": "sc021",
-      "test": "scripts/tests/test_kt4_firstvds_environment.py::test_firstvds_rejects_missing_duplicate_or_extra_environment"
+      "test": "scripts/tests/test_kt4_firstvds_environment.py::TestFirstVDSEnvironment::test_firstvds_rejects_missing_duplicate_or_extra_environment"
     },
     {
       "task": "3.4",
