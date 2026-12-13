@@ -17,6 +17,7 @@ from app import cloudru_diagnostic_live as live
 from app import logistics_agent_storage_posix as storage
 from app.cloudru_diagnostic import BLOCKED, REQUEST
 from app.logistics_agent_cloudru import ENDPOINT, DiagnosticTransport
+from app.logistics_agent_model import ModelUnavailable
 
 PERMIT = "e513ec72-3e35-49e7-bf59-47d5ba295ec4"
 BODY = "d5b65167930f223234cd0549aa235a37eb390601dd7fcfeb1cb23c6b92716444"
@@ -174,7 +175,6 @@ def test_tunnel(monkeypatch: pytest.MonkeyPatch) -> None:
         )
     ]
     from app.logistics_agent_cloudru import _payload
-    from app.logistics_agent_model import ModelUnavailable
 
     for url, err in (
         ("https://other.invalid/", ModelUnavailable),
@@ -364,3 +364,170 @@ def test_process_lock(root: Path) -> None:
     assert invoke(lambda _: pytest.fail("second")) == BLOCKED
     assert {p.name: p.read_bytes() for p in live.STATE.iterdir()} == original
     assert SECRET.encode() not in b"".join(original.values())
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("400", "HTTP_STATUS"),
+        ("404", "HTTP_STATUS"),
+        ("422", "HTTP_STATUS"),
+        ("bad_json", "INVALID_JSON"),
+        ("duplicate", "INVALID_JSON"),
+        ("error", "ERROR_FIELD"),
+        ("provider", "ROUTE_FIELD"),
+        ("object", "OBJECT_TYPE"),
+        ("model", "MODEL_MISMATCH"),
+        ("id", "RESPONSE_ID"),
+        ("choices", "CHOICES"),
+        ("message", "MESSAGE"),
+        ("text", "TEXT_POLICY"),
+        ("length", "FINISH_REASON"),
+        ("content", "TEXT_TYPE"),
+        ("calls", "CALLS_TYPE"),
+        ("counts", "INVALID_USAGE"),
+        ("large", "BODY_LIMIT"),
+        ("connect", "CONNECT"),
+        ("read", "READ"),
+        ("write", "WRITE"),
+        ("unexpected", "UNEXPECTED"),
+        ("opaque", "UNCLASSIFIED"),
+    ],
+)
+def test_unknown_reason(
+    case: str, expected: str, reports: Reports, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = []
+
+    def send(req: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        assert reports["spent.jsonl"]["category"] == "SPENT"
+        if case.isdigit():
+            return httpx2.Response(
+                int(case), text=PRIVATE, headers={"x-private": SECRET}
+            )
+        errors = {
+            "connect": httpx2.ConnectError,
+            "read": httpx2.ReadError,
+            "write": httpx2.WriteError,
+            "unexpected": RuntimeError,
+            "opaque": ModelUnavailable,
+        }
+        if case in errors:
+            raise errors[case](SECRET)
+        if case == "bad_json":
+            return httpx2.Response(200, content=b"\xff")
+        if case == "duplicate":
+            return httpx2.Response(200, content=b'{"id":"a","id":"b"}')
+        if case == "large":
+            return httpx2.Response(200, content=b"x" * 65537)
+        obj = answer().json()
+        if case in {"error", "provider", "object", "model", "choices"}:
+            obj[case] = PRIVATE
+        elif case == "id":
+            obj["id"] = ""
+        elif case == "message":
+            obj["choices"][0]["message"] = None
+        elif case == "calls":
+            obj["choices"][0]["message"]["tool_calls"] = {}
+        else:
+            obj["choices"] = [
+                {
+                    "finish_reason": "length" if case == "length" else "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": None if case == "content" else PRIVATE,
+                    },
+                }
+            ]
+            if case == "counts":
+                obj["usage"]["completion_tokens"] = 0
+        return httpx2.Response(200, json=obj)
+
+    assert invoke(send) == "UNKNOWN"
+    result = reports["result.jsonl"]
+    assert result["failure_code"] == expected
+    assert result.get("http_status") == (
+        int(case)
+        if case.isdigit()
+        else None
+        if expected in {"CONNECT", "READ", "WRITE", "UNEXPECTED", "UNCLASSIFIED"}
+        else 200
+    )
+    assert all(
+        result[k] is None
+        for k in ("model_id", "response_sha256", "input_tokens", "output_tokens")
+    )
+    assert result["reserve"] == "HELD_FULL"
+    saved = json.dumps(reports)
+    assert invoke(send) == BLOCKED and calls == [1] and json.dumps(reports) == saved
+    assert SECRET not in saved and PRIVATE not in saved
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("complete", None),
+        ("chunked", None),
+        ("truncated", "PROTOCOL"),
+        ("encoding", "CONTENT_ENCODING"),
+        ("close", "CLOSE"),
+    ],
+)
+def test_http_framing(
+    case: str, reason: str | None, reports: Reports, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Real httpx2/httpcore2 HTTP/1.1 stack, synthetic stream below TLS.
+    body = answer().content
+    if case == "chunked":
+        head = b"Transfer-Encoding: chunked\r\n"
+        body = b"%x\r\n" % len(body) + body + b"\r\n0\r\n\r\n"
+    else:
+        head = b"Content-Length: %d\r\n" % len(body)
+    if case == "encoding":
+        head += b"Content-Encoding: gzip\r\n"
+    if case == "truncated":
+        body = body[:-1]
+    parts = iter([b"HTTP/1.1 200 OK\r\n" + head + b"\r\n", body[:10], body[10:], b""])
+    posts = []
+    connections = []
+
+    class Stream:
+        async def start_tls(self, **kwargs: object) -> "Stream":
+            assert kwargs["server_hostname"] == "foundation-models.api.cloud.ru"
+            return self
+
+        def get_extra_info(self, info: str) -> None:
+            return None
+
+        async def write(self, buffer: bytes, **kwargs: object) -> None:
+            if buffer.startswith(b"POST /v1/chat/completions HTTP/1.1"):
+                posts.append(1)
+
+        async def read(self, *args: object, **kwargs: object) -> bytes:
+            return next(parts)
+
+        async def aclose(self) -> None:
+            if case == "close":
+                raise httpx2.CloseError(SECRET)
+
+    async def connect(backend: object, path: str, **kwargs: object) -> Stream:
+        connections.append(path)
+        return Stream()
+
+    async def deny(*args: object, **kwargs: object) -> None:
+        pytest.fail("TCP forbidden")
+
+    monkeypatch.setattr("httpcore2._backends.auto.AutoBackend.connect_tcp", deny)
+    monkeypatch.setattr(
+        "httpcore2._backends.auto.AutoBackend.connect_unix_socket", connect
+    )
+    assert asyncio.run(live.run(code_sha=SHA, permit=PERMIT)) == (
+        "UNKNOWN" if reason else "PROPOSAL_VALID"
+    )
+    assert asyncio.run(live.run(code_sha=SHA, permit=PERMIT)) == BLOCKED
+    assert posts == [1] and connections == ["/run/kt4-cloud-live/egress.sock"]
+    assert reports["result.jsonl"].get("failure_code") == reason
+    assert reports["result.jsonl"]["http_status"] == 200
+    assert SECRET not in str(reports) and PRIVATE not in str(reports)

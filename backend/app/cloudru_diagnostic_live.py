@@ -109,6 +109,39 @@ else:
         raise PermissionError
 
 
+_FAILURES = frozenset(
+    {
+        "INVALID_JSON",
+        "ERROR_FIELD",
+        "ROUTE_FIELD",
+        "OBJECT_TYPE",
+        "MODEL_MISMATCH",
+        "RESPONSE_ID",
+        "CHOICES",
+        "MESSAGE",
+        "INVALID_USAGE",
+        "FINISH_REASON",
+        "TEXT_TYPE",
+        "TEXT_POLICY",
+        "CALLS_TYPE",
+        "CONTENT_ENCODING",
+        "BODY_LIMIT",
+        "TLS",
+        "CONNECT",
+        "PROTOCOL",
+        "READ",
+        "WRITE",
+        "CLOSE",
+        "HTTP_CLIENT",
+        "IO",
+        "INPUT_LIMIT",
+        "DIAGNOSTIC_DENIED",
+        "INVALID_MODEL_INPUT",
+        "CLOUD_UNAVAILABLE",
+    }
+)
+
+
 async def _call(model: CloudRuModel, deadline: float, data: dict[str, object]) -> str:
     try:
         left = deadline - monotonic()
@@ -126,10 +159,16 @@ async def _call(model: CloudRuModel, deadline: float, data: dict[str, object]) -
             return "TIMEOUT"
         if re.fullmatch("CLOUD_HTTP_(401|403|429|5[0-9]{2})", code):
             return code
+        if re.fullmatch("CLOUD_HTTP_[1-5][0-9]{2}", code):
+            data["failure_code"] = "HTTP_STATUS"
+        else:
+            data["failure_code"] = code if code in _FAILURES else "UNCLASSIFIED"
         return "UNKNOWN"
     except Exception:
+        data["failure_code"] = "UNEXPECTED"
         return "UNKNOWN"
     if reply.receipt is None or reply.receipt.model_id != MODEL_ID:
+        data["failure_code"] = "RECEIPT"
         return "UNKNOWN"
     data.update(model_id=MODEL_ID, response_sha256=reply.receipt.response_id_sha256)
     if reply.usage is not None:
@@ -166,11 +205,12 @@ async def run(
             deadline = min(start + 30, monotonic() + expires - time())
             if monotonic() >= deadline:
                 return BLOCKED
+            transport = DiagnosticTransport(deadline, BODY, mock)
             model = CloudRuModel(
                 model_id=MODEL_ID,
                 api_key=key,
                 input_bound=_bound,
-                diagnostic_transport=DiagnosticTransport(deadline, BODY, mock),
+                diagnostic_transport=transport,
             )
             report: dict[str, object] = dict(
                 profile=PROFILE,
@@ -192,6 +232,9 @@ async def run(
             spent = True
             _save(state, "spent.jsonl", report)
             status = await _call(model, deadline, report)
+            http_status = transport.http_status
+            if type(http_status) is int and 100 <= http_status <= 599:
+                report["http_status"] = http_status
             report.update(
                 category=status, duration_ms=int((monotonic() - start) * 1000)
             )

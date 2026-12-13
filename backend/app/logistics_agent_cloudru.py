@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import ssl
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from time import monotonic
@@ -103,24 +104,40 @@ def _proposal(call: object, request: ModelInput) -> Proposal:
     return Proposal(request.allowed.value, {"order_ref": "current"})
 
 
+class _InvalidReply(ValueError):
+    """Internal labels only. Never copy parser errors into evidence."""
+
+
 def _reply(raw: bytes, request: ModelInput) -> ModelReply:
-    data = _object(json.loads(raw.decode("utf-8"), object_pairs_hook=_unique))
+    try:
+        data = _object(json.loads(raw.decode("utf-8"), object_pairs_hook=_unique))
+    except (ValueError, RecursionError):
+        raise _InvalidReply("INVALID_JSON") from None
     identifier = data.get("id")
     choices = data.get("choices")
-    if (
-        data.get("object") != "chat.completion"
-        or data.get("model") != MODEL_ID
-        or "error" in data
-        or data.keys() & {"provider", "route", "upstream", "fallback"}
-        or not isinstance(identifier, str)
-        or not identifier.strip()
-        or not isinstance(choices, list)
-        or len(choices) != 1
-    ):
-        raise ValueError
-    receipt = ModelReceipt(MODEL_ID, hashlib.sha256(identifier.encode()).hexdigest())
-    choice = _object(choices[0])
-    message = _object(choice.get("message"))
+    if "error" in data:
+        raise _InvalidReply("ERROR_FIELD")
+    if data.keys() & {"provider", "route", "upstream", "fallback"}:
+        raise _InvalidReply("ROUTE_FIELD")
+    if data.get("object") != "chat.completion":
+        raise _InvalidReply("OBJECT_TYPE")
+    if data.get("model") != MODEL_ID:
+        raise _InvalidReply("MODEL_MISMATCH")
+    if not isinstance(identifier, str) or not identifier.strip():
+        raise _InvalidReply("RESPONSE_ID")
+    try:
+        receipt = ModelReceipt(
+            MODEL_ID, hashlib.sha256(identifier.encode()).hexdigest()
+        )
+    except UnicodeError:
+        raise _InvalidReply("RESPONSE_ID") from None
+    if not isinstance(choices, list) or len(choices) != 1:
+        raise _InvalidReply("CHOICES")
+    try:
+        choice = _object(choices[0])
+        message = _object(choice.get("message"))
+    except ValueError:
+        raise _InvalidReply("MESSAGE") from None
     calls = message.get("tool_calls")
     content = message.get("content")
     valid_message = (
@@ -131,20 +148,25 @@ def _reply(raw: bytes, request: ModelInput) -> ModelReply:
     try:
         usage = _usage(data.get("usage"), request)
     except ValueError:
+        if calls is None or calls == []:
+            raise _InvalidReply("INVALID_USAGE") from None
         # Keep the full reservation and reject every identifiable proposal.
         usage = None
         valid_message = False
     if calls is None or calls == []:
-        if (
-            not valid_message
-            or choice.get("finish_reason") != "stop"
-            or not isinstance(content, str)
-        ):
-            raise ValueError
-        return ModelReply((), usage, ModelText(content), receipt)
+        if not valid_message:
+            raise _InvalidReply("MESSAGE")
+        if choice.get("finish_reason") != "stop":
+            raise _InvalidReply("FINISH_REASON")
+        if not isinstance(content, str):
+            raise _InvalidReply("TEXT_TYPE")
+        try:
+            return ModelReply((), usage, ModelText(content), receipt)
+        except ValueError:
+            raise _InvalidReply("TEXT_POLICY") from None
 
     if not isinstance(calls, list):
-        raise ValueError
+        raise _InvalidReply("CALLS_TYPE")
     # Preserve rejected proposal counts for CallBudget. Never forward untrusted
     # names or arguments, even the first valid item of a rejected batch.
     if (
@@ -174,6 +196,7 @@ class DiagnosticTransport(httpx2.AsyncBaseTransport):
         self._deadline = deadline
         self._digest = body_sha256
         self._sent = False
+        self.http_status: int | None = None
         self._inner: httpx2.AsyncBaseTransport = (
             mock
             if mock is not None
@@ -202,14 +225,15 @@ class DiagnosticTransport(httpx2.AsyncBaseTransport):
         self._sent = True
         response = await self._inner.handle_async_request(request)
         try:
+            self.http_status = response.status_code
             if response.status_code != 200:
                 return httpx2.Response(response.status_code, content=b"")
             if response.headers.get("content-encoding", "identity") != "identity":
-                raise ValueError
+                raise _InvalidReply("CONTENT_ENCODING")
             body = bytearray()
             async for part in response.aiter_bytes():
                 if len(body) + len(part) > 65536:
-                    raise ValueError
+                    raise _InvalidReply("BODY_LIMIT")
                 body.extend(part)
             return httpx2.Response(200, content=bytes(body))
         finally:
@@ -298,5 +322,27 @@ class CloudRuModel:
             return reply
         except (TimeoutError, httpx2.TimeoutException):
             raise ModelUnavailable("CLOUD_TIMEOUT") from None
-        except (httpx2.HTTPError, OSError, ValueError, RecursionError, OverflowError):
+        except (
+            httpx2.HTTPError,
+            OSError,
+            ValueError,
+            RecursionError,
+            OverflowError,
+        ) as exc:
+            if self.diagnostic_transport is None:
+                raise ModelUnavailable("CLOUD_UNAVAILABLE") from None
+            if isinstance(exc, _InvalidReply):
+                raise ModelUnavailable(str(exc)) from None
+            for kind, label in (
+                (ssl.SSLError, "TLS"),
+                (httpx2.ConnectError, "CONNECT"),
+                (httpx2.ProtocolError, "PROTOCOL"),
+                (httpx2.ReadError, "READ"),
+                (httpx2.WriteError, "WRITE"),
+                (httpx2.CloseError, "CLOSE"),
+                (httpx2.HTTPError, "HTTP_CLIENT"),
+                (OSError, "IO"),
+            ):
+                if isinstance(exc, kind):
+                    raise ModelUnavailable(label) from None
             raise ModelUnavailable("CLOUD_UNAVAILABLE") from None
