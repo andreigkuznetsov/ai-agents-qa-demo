@@ -20,6 +20,10 @@
     "openspec/changes/kt4-logistics-agent/tasks.md",
     "openspec/verification/kt4-logistics-agent/firstvds-3.1.md",
     "openspec/verification/kt4-logistics-agent/pr3.json",
+    "scripts/kt4_attest_v3/README.md",
+    "scripts/kt4_attest_v3/attest.py",
+    "scripts/kt4_attest_v3/host.py",
+    "scripts/tests/test_kt4_attest_v3.py",
     "scripts/kt4_firstvds/check_environment.py",
     "scripts/kt4_firstvds/compose.vds.override.yaml",
     "scripts/tests/test_kt4_firstvds_environment.py"
@@ -78,6 +82,46 @@
     }
   },
   "links": [
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_attest_v3.py::Contract::test_closed"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_attest_v3.py::Migration::test_preserve"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_attest_v3.py::Migration::test_lock"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_attest_v3.py::Migration::test_race"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_attest_v3.py::Migration::test_crash_reserved"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_attest_v3.py::Migration::test_crash_sent"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_attest_v3.py::LocalTLS::test_budget"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_attest_v3.py::LocalTLS::test_tls"
+    },
     {
       "task": "3.2",
       "target": "sc003",
