@@ -78,6 +78,11 @@
   "links": [
     {
       "task": "3.2",
+      "target": "sc017",
+      "manual": "docs/development/kt4-cloudru-diagnostic.md"
+    },
+    {
+      "task": "3.2",
       "target": "sc003",
       "test": "backend/tests/test_cloudru_diagnostic.py::test_exact_request"
     },
