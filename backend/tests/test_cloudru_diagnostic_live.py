@@ -3,11 +3,13 @@ import hashlib
 import json
 import multiprocessing
 import os
+import select
+import socket
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from time import time
+from time import monotonic, time
 
 import httpx2
 import pytest
@@ -531,3 +533,301 @@ def test_http_framing(
     assert reports["result.jsonl"].get("failure_code") == reason
     assert reports["result.jsonl"]["http_status"] == 200
     assert SECRET not in str(reports) and PRIVATE not in str(reports)
+
+
+# Standalone host.py candidate, extracted verbatim for the offline patch.
+# No deployment entrypoint, no dependence on the app or test fixtures.
+def pipe(client: socket.socket, upstream: socket.socket, deadline: float) -> None:
+    import time
+
+    def remaining() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RuntimeError("timeout")
+        return left
+
+    peers = {client: upstream, upstream: client}
+    pending: dict[socket.socket, bytes] = {}
+    total = 0
+    for stream in peers:
+        stream.setblocking(False)
+    # The caller owns and closes both sockets on every exit.
+    while peers:
+        reading = [src for src, dest in peers.items() if dest not in pending]
+        readable, writable, _ = select.select(reading, list(pending), [], remaining())
+        remaining()
+        for dest in writable:
+            remaining()
+            try:
+                sent = dest.send(pending[dest])
+            except BlockingIOError:
+                continue
+            if not sent:
+                raise ConnectionError
+            pending[dest] = pending[dest][sent:]
+            if not pending[dest]:
+                del pending[dest]
+        for src in readable:
+            remaining()
+            dest = peers[src]
+            try:
+                chunk = src.recv(min(16384, 262145 - total))
+            except BlockingIOError:
+                continue
+            if not chunk:
+                # A source is readable only after its last buffer was flushed.
+                dest.shutdown(socket.SHUT_WR)
+                del peers[src]
+                continue
+            total += len(chunk)
+            if total > 262144:
+                raise RuntimeError("wire_limit")
+            pending[dest] = chunk
+    remaining()
+
+
+def drain(stream: socket.socket) -> bytes:
+    blocks = []
+    while part := stream.recv(16384):
+        blocks.append(part)
+    return b"".join(blocks)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_half_close(reverse: bool) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    c, left = socket.socketpair()
+    right, s = socket.socketpair()
+    with c, left, right, s, ThreadPoolExecutor(1) as pool:
+        first, other = (s, c) if reverse else (c, s)
+        first.settimeout(4)
+        other.settimeout(4)
+        left.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        right.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        job = pool.submit(pipe, left, right, monotonic() + 5)
+        first.sendall(b"initial")
+        first.shutdown(socket.SHUT_WR)
+        assert drain(other) == b"initial"
+        # Sent only after the first FIN has crossed the relay.
+        other.sendall(b"response" * 4096)
+        other.shutdown(socket.SHUT_WR)
+        assert drain(first) == b"response" * 4096
+        job.result(timeout=6)
+
+
+@pytest.mark.parametrize("case", ["timeout", "backpressure", "limit", "broken"])
+def test_relay_failure(case: str) -> None:
+    if sys.platform != "linux":
+        pytest.skip("Linux socketpair buffers and shutdown errors")
+    c, left = socket.socketpair()
+    right, s = socket.socketpair()
+    with c, left, right, s:
+        for stream in (c, s):
+            stream.settimeout(3)
+        if case == "broken":
+            s.close()
+            c.sendall(b"pending")
+            with pytest.raises(OSError):
+                pipe(left, right, monotonic() + 2)
+            return
+        if case == "limit":
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(1) as pool:
+                job = pool.submit(pipe, left, right, monotonic() + 4)
+                for _ in range(16):
+                    c.sendall(b"x" * 16384)
+                    data = bytearray()
+                    while len(data) < 16384:
+                        block = s.recv(16384 - len(data))
+                        assert block
+                        data.extend(block)
+                    assert data == b"x" * 16384
+                s.sendall(b"!")
+                with pytest.raises(RuntimeError, match="^wire_limit$"):
+                    job.result(timeout=5)
+            return
+        if case == "backpressure":
+            right.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            right.setblocking(False)
+            with pytest.raises(BlockingIOError):
+                for _ in range(1024):
+                    right.send(b"x" * 16384)
+            c.sendall(b"x")
+        else:
+            c.shutdown(socket.SHUT_WR)
+        start = monotonic()
+        with pytest.raises(RuntimeError, match="^timeout$"):
+            pipe(left, right, start + 0.1)
+        assert 0.09 <= monotonic() - start < 2
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("plain", "UNKNOWN"),
+        ("stop", "REJECTED"),
+        ("ask_for_details", "REJECTED"),
+        ("valid", "PROPOSAL_VALID"),
+        ("foreign", "REJECTED"),
+        ("extra", "REJECTED"),
+        ("object", "REJECTED"),
+        ("duplicate", "REJECTED"),
+        ("mixed", "REJECTED"),
+    ],
+)
+def test_auto_contract(case: str, expected: str, reports: Reports) -> None:
+    seen = []
+
+    def send(req: httpx2.Request) -> httpx2.Response:
+        seen.append(1)
+        data = json.loads(req.content)
+        assert data["tool_choice"] == "auto" and data["parallel_tool_calls"] is False
+        assert data["tools"] == [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_order",
+                    "strict": True,
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "order_ref": {"type": "string", "const": "current"}
+                        },
+                        "required": ["order_ref"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
+        ]
+        obj = answer().json()
+        choice = obj["choices"][0]
+        if case in {"plain", "stop", "ask_for_details"}:
+            choice.update(
+                finish_reason="stop",
+                message={
+                    "role": "assistant",
+                    "content": PRIVATE if case == "plain" else case,
+                },
+            )
+        elif case == "mixed":
+            choice["message"]["content"] = PRIVATE
+        elif case != "valid":
+            choice["message"]["tool_calls"][0]["function"]["arguments"] = {
+                "foreign": '{"order_ref":"other"}',
+                "extra": '{"order_ref":"current","other":true}',
+                "object": {"order_ref": "current"},
+                "duplicate": '{"order_ref":"other","order_ref":"current"}',
+            }[case]
+        return httpx2.Response(200, json=obj)
+
+    assert invoke(send) == expected
+    if case == "plain":
+        assert reports["result.jsonl"]["failure_code"] == "TEXT_POLICY"
+    assert invoke(send) == BLOCKED and seen == [1]
+    assert PRIVATE not in str(reports) and SECRET not in str(reports)
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_tls_relay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, truncated: bool
+) -> None:
+    import ssl
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.logistics_agent_cloudru import _payload
+
+    if sys.platform != "linux":
+        pytest.skip("Linux AF_UNIX and loopback TLS")
+    monkeypatch.chdir(tmp_path)
+    # Ephemeral test identity for a reserved name. Never use a real API key.
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=relay.invalid",
+            "-addext",
+            "subjectAltName=DNS:relay.invalid",
+            "-keyout",
+            "test.key",
+            "-out",
+            "test.crt",
+        ],
+        check=True,
+        timeout=10,
+        capture_output=True,
+    )
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain("test.crt", "test.key")
+    trust = ssl.create_default_context(cafile="test.crt")
+    request_body = _payload(REQUEST)
+    reply = answer().content
+    requests = []
+
+    async def exchange() -> None:
+        transport = httpx2.AsyncHTTPTransport(
+            uds="relay.sock", verify=trust, trust_env=False, retries=0, http2=False
+        )
+        async with httpx2.AsyncClient(
+            transport=transport, trust_env=False, follow_redirects=False, timeout=5
+        ) as client:
+            response = await client.post(
+                "https://relay.invalid/v1/chat/completions", content=request_body
+            )
+            assert response.status_code == 200 and response.content == reply
+
+    with socket.socket(socket.AF_UNIX) as uds, socket.socket() as tcp:
+        uds.bind("relay.sock")
+        tcp.bind(("127.0.0.1", 0))
+        for listener in (uds, tcp):
+            listener.settimeout(6)
+            listener.listen(1)
+
+        def relay() -> None:
+            with uds.accept()[0] as incoming, socket.socket() as outgoing:
+                outgoing.settimeout(5)
+                outgoing.connect(tcp.getsockname())
+                pipe(incoming, outgoing, monotonic() + 7)
+
+        def serve() -> None:
+            with tcp.accept()[0] as raw:
+                raw.settimeout(5)
+                with server.wrap_socket(raw, server_side=True) as channel:
+                    data = bytearray()
+                    while not data.endswith(request_body):
+                        block = channel.recv(8192)
+                        assert block and len(data) < 16384
+                        data.extend(block)
+                    assert data.startswith(b"POST /v1/chat/completions HTTP/1.1\r\n")
+                    assert data.count(b"POST ") == 1
+                    assert data.partition(b"\r\n\r\n")[2] == request_body
+                    requests.append(1)
+                    # HTTP end-of-message has not half-closed the TLS connection.
+                    assert not select.select([channel], [], [], 0.05)[0]
+                    channel.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(reply)
+                    )
+                    channel.sendall(reply[:-1] if truncated else reply)
+                    if not truncated:
+                        assert channel.recv(1) == b""
+
+        with ThreadPoolExecutor(2) as pool:
+            proxy = pool.submit(relay)
+            origin = pool.submit(serve)
+            if truncated:
+                with pytest.raises(httpx2.RemoteProtocolError):
+                    asyncio.run(exchange())
+            else:
+                asyncio.run(exchange())
+            origin.result(timeout=8)
+            proxy.result(timeout=8)
+            assert requests == [1]
