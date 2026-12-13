@@ -537,7 +537,7 @@ def test_http_framing(
 
 # Standalone host.py candidate, extracted verbatim for the offline patch.
 # No deployment entrypoint, no dependence on the app or test fixtures.
-def pipe(client: socket.socket, upstream: socket.socket, deadline: float) -> None:
+def pipe(client: socket.socket, upstream: socket.socket, deadline: float) -> str | None:
     import time
 
     def remaining() -> float:
@@ -562,6 +562,14 @@ def pipe(client: socket.socket, upstream: socket.socket, deadline: float) -> Non
                 sent = dest.send(pending[dest])
             except BlockingIOError:
                 continue
+            except BrokenPipeError:
+                # A fully closed UDS cannot receive late TLS records. Only
+                # after client EOF and all client bytes have been forwarded.
+                # once() must still verify process exit, stdout and result.
+                if dest is client and client not in peers:
+                    remaining()
+                    return "client_closed"
+                raise
             if not sent:
                 raise ConnectionError
             pending[dest] = pending[dest][sent:]
@@ -584,6 +592,7 @@ def pipe(client: socket.socket, upstream: socket.socket, deadline: float) -> Non
                 raise RuntimeError("wire_limit")
             pending[dest] = chunk
     remaining()
+    return None
 
 
 def drain(stream: socket.socket) -> bytes:
@@ -613,7 +622,32 @@ def test_half_close(reverse: bool) -> None:
         other.sendall(b"response" * 4096)
         other.shutdown(socket.SHUT_WR)
         assert drain(first) == b"response" * 4096
-        job.result(timeout=6)
+        assert job.result(timeout=6) is None
+
+
+@pytest.mark.parametrize("early", [False, True])
+def test_relay_client_close(early: bool) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    if sys.platform != "linux":
+        pytest.skip("Linux AF_UNIX shutdown semantics")
+    c, left = socket.socketpair()
+    right, s = socket.socketpair()
+    with c, left, right, s, ThreadPoolExecutor(1) as pool:
+        s.settimeout(3)
+        job = pool.submit(pipe, left, right, monotonic() + 4)
+        c.sendall(b"request")
+        if early:
+            # The client is still writing. Do not hide a write failure.
+            c.shutdown(socket.SHUT_RD)
+            s.sendall(b"response")
+            with pytest.raises(BrokenPipeError):
+                job.result(timeout=5)
+        else:
+            c.close()
+            assert drain(s) == b"request"
+            s.sendall(b"late record")
+            assert job.result(timeout=5) == "client_closed"
 
 
 @pytest.mark.parametrize("case", ["timeout", "backpressure", "limit", "broken"])
@@ -792,11 +826,11 @@ def test_tls_relay(
             listener.settimeout(6)
             listener.listen(1)
 
-        def relay() -> None:
+        def relay() -> str | None:
             with uds.accept()[0] as incoming, socket.socket() as outgoing:
                 outgoing.settimeout(5)
                 outgoing.connect(tcp.getsockname())
-                pipe(incoming, outgoing, monotonic() + 7)
+                return pipe(incoming, outgoing, monotonic() + 7)
 
         def serve() -> None:
             with tcp.accept()[0] as raw:
@@ -829,5 +863,6 @@ def test_tls_relay(
             else:
                 asyncio.run(exchange())
             origin.result(timeout=8)
-            proxy.result(timeout=8)
+            outcome = proxy.result(timeout=8)
+            assert outcome is None or (not truncated and outcome == "client_closed")
             assert requests == [1]
