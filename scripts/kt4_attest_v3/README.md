@@ -72,6 +72,7 @@ python3 -IB -m unittest discover -s scripts/tests -p test_kt4_attest_v3.py -v
 |---|---|
 | Чистая установка, повтор и неизменность архивов | test_preserve, test_interrupted |
 | Подмена, ссылки, права | test_history, test_inode, test_links, test_symlink, test_permission |
+| Полнота armed и точный состав чистого слота | test_incomplete_seal, test_clean_check, test_extra_check |
 | Старый допуск, подмена runtime и цикла | test_binding, test_inspect, test_observation_changed |
 | Подготовка без POST и запрет нового расхода | test_preserve, test_closed |
 | Общий flock и гонка v3 | test_lock, test_race |

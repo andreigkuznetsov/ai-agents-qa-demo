@@ -284,7 +284,14 @@ def history(base, log):
                 }
             )
         )
-        need(parse(files["armed"])[0] == digest(route))
+        armed = parse(files["armed"])
+        need(
+            isinstance(armed, list)
+            and len(armed) == 5
+            and armed[0] == digest(route)
+            and all(type(n) is int and n > 0 for n in armed[1:])
+            and encode(armed) == files["armed"]
+        )
     return digest(encode(rows))
 
 
@@ -298,7 +305,7 @@ def locked(base):
             fcntl.flock(log, fcntl.LOCK_UN)
 
 
-def installation(base, log, snapshot, code, relay, install=False):
+def installation(base, log, snapshot, code, relay, install=False, *, armed=False):
     need(digest(relay) == HOST and history(base, log) == snapshot)
     if install and SLOT not in os.listdir(base):
         os.mkdir(SLOT, 0o700, dir_fd=base)
@@ -309,7 +316,11 @@ def installation(base, log, snapshot, code, relay, install=False):
         )
         expected = {"attest.py": code, "host.py": relay, "ready": seal}
         names = set(os.listdir(slot))
+        allowed = set(expected) | ({"armed"} if armed else set())
+        if not install:
+            need(names == allowed)
         if install:
+            need(not armed)
             # Prefix recovery only. Never recreate marker files or repair partial bytes.
             need(names in [set(list(expected)[:i]) for i in range(4)])
             os.fsync(base)
@@ -325,7 +336,7 @@ def installation(base, log, snapshot, code, relay, install=False):
                 ) as f:
                     os.fsync(f.fileno())
                 os.fsync(slot)
-        need(history(base, log) == snapshot)
+        need(history(base, log) == snapshot and set(os.listdir(slot)) == allowed)
         return seal
 
 
@@ -433,7 +444,7 @@ def outcome(result, rc, stdout, relay, permit):
 def exercise(base, snapshot, code, relay, grant, observe, dispatch, *, prepare=False):
     """Offline integration boundary. No live implementation of either callback."""
     with locked(base) as log:
-        seal = installation(base, log, snapshot, code, relay)
+        seal = installation(base, log, snapshot, code, relay, armed=not prepare)
         with folder(base, SLOT) as slot:
             names = set(os.listdir(slot))
             required = {"host.py", "attest.py", "ready"}

@@ -232,7 +232,7 @@ class Migration(unittest.TestCase):
             }
         )
         self.file(log, "route.allow", route)
-        self.file(cycle, "armed", a.encode([a.digest(route), 0, 0, 0, 0]))
+        self.file(cycle, "armed", a.encode([a.digest(route), 1, 2, 3, 4]))
         self.file(
             control,
             "live.allow",
@@ -310,6 +310,34 @@ class Migration(unittest.TestCase):
         self.assertEqual(self.calls.read_bytes(), b"x")
         self.assertEqual(old, stats())
 
+    def test_clean_check(self):
+        self.install()
+
+        def check():
+            with a.locked(self.base) as fd:
+                a.installation(self.base, fd, self.snapshot, code, relay)
+
+        check()
+        self.run_gate(True)
+        with self.assertRaises(RuntimeError):
+            check()
+        self.run_gate()
+        original = (self.slot / "attempt").read_bytes()
+        with self.assertRaises(RuntimeError):
+            check()
+        self.assertEqual((self.slot / "attempt").read_bytes(), original)
+
+    def test_extra_check(self):
+        self.install()
+        p = self.slot / "foreign"
+        p.symlink_to(self.log / "attempt")
+        with a.locked(self.base) as fd, self.assertRaises(RuntimeError):
+            a.installation(self.base, fd, self.snapshot, code, relay)
+        self.assertTrue(p.is_symlink())
+        self.assertEqual(
+            (self.log / "attempt").read_bytes(), (a.PERMIT + "\n").encode()
+        )
+
     def test_history(self):
         self.install()
         self.run_gate(True)
@@ -317,6 +345,12 @@ class Migration(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.run_gate()
         self.assertFalse(self.calls.exists())
+
+    def test_incomplete_seal(self):
+        p = self.cycle / "armed"
+        p.write_bytes(a.encode([a.digest((self.log / "route.allow").read_bytes())]))
+        with a.locked(self.base) as fd, self.assertRaises(RuntimeError):
+            a.history(self.base, fd)
 
     def test_inode(self):
         self.install()
