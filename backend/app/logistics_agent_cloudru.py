@@ -160,6 +160,65 @@ def _reply(raw: bytes, request: ModelInput) -> ModelReply:
     return ModelReply(tuple(Proposal("", {}) for _ in calls), usage, receipt=receipt)
 
 
+DIAGNOSTIC_SOCKET = "/run/kt4-cloud-live/egress.sock"
+
+
+class DiagnosticTransport(httpx2.AsyncBaseTransport):
+    """One HTTPS request over the dedicated tunnel. No TCP fallback."""
+
+    def __init__(
+        self, deadline: float, body_sha256: str, mock: httpx2.MockTransport | None
+    ) -> None:
+        if mock is not None and type(mock) is not httpx2.MockTransport:
+            raise ValueError("INVALID_TRANSPORT")
+        self._deadline = deadline
+        self._digest = body_sha256
+        self._sent = False
+        self._inner: httpx2.AsyncBaseTransport = (
+            mock
+            if mock is not None
+            else httpx2.AsyncHTTPTransport(
+                uds=DIAGNOSTIC_SOCKET,
+                retries=0,
+                trust_env=False,
+                verify=True,
+                http2=False,
+            )
+        )
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if (
+            self._sent
+            or request.method != "POST"
+            or str(request.url) != ENDPOINT
+            or request.headers.get("host") != "foundation-models.api.cloud.ru"
+            or "sni_hostname" in request.extensions
+            or hashlib.sha256(request.content).hexdigest() != self._digest
+        ):
+            raise ModelUnavailable("DIAGNOSTIC_DENIED")
+        request.headers["Accept-Encoding"] = "identity"
+        if monotonic() >= self._deadline:
+            raise TimeoutError
+        self._sent = True
+        response = await self._inner.handle_async_request(request)
+        try:
+            if response.status_code != 200:
+                return httpx2.Response(response.status_code, content=b"")
+            if response.headers.get("content-encoding", "identity") != "identity":
+                raise ValueError
+            body = bytearray()
+            async for part in response.aiter_bytes():
+                if len(body) + len(part) > 65536:
+                    raise ValueError
+                body.extend(part)
+            return httpx2.Response(200, content=bytes(body))
+        finally:
+            await response.aclose()
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CloudRuModel:
     model_id: str
@@ -167,6 +226,7 @@ class CloudRuModel:
     # Trusted upper bound for the complete serialized request, including chat template.
     input_bound: Callable[[bytes], int] = field(repr=False)
     test_transport: httpx2.MockTransport | None = field(default=None, repr=False)
+    diagnostic_transport: DiagnosticTransport | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if (
@@ -175,6 +235,13 @@ class CloudRuModel:
             or type(self.api_key) is not str
             or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", self.api_key)
             or not callable(self.input_bound)
+            or (
+                self.diagnostic_transport is not None
+                and (
+                    type(self.diagnostic_transport) is not DiagnosticTransport
+                    or self.test_transport is not None
+                )
+            )
             or (
                 self.test_transport is not None
                 and type(self.test_transport) is not httpx2.MockTransport
@@ -204,7 +271,9 @@ class CloudRuModel:
             async with (
                 asyncio.timeout(remaining()),
                 httpx2.AsyncClient(
-                    transport=self.test_transport
+                    transport=self.diagnostic_transport
+                    if self.diagnostic_transport is not None
+                    else self.test_transport
                     if self.test_transport is not None
                     else httpx2.AsyncHTTPTransport(retries=0, trust_env=False),
                     follow_redirects=False,

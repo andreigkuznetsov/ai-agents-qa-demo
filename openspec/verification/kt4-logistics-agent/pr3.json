@@ -4,6 +4,7 @@
   "kind": "implementation",
   "scope": [
     "backend/app/cloudru_diagnostic.py",
+    "backend/app/cloudru_diagnostic_live.py",
     "backend/app/logistics_agent_cli.py",
     "backend/app/logistics_agent_cloudru.py",
     "backend/app/logistics_agent_executor.py",
@@ -11,6 +12,7 @@
     "backend/app/logistics_agent_model.py",
     "backend/app/logistics_agent_observer.py",
     "backend/tests/test_cloudru_diagnostic.py",
+    "backend/tests/test_cloudru_diagnostic_live.py",
     "backend/tests/test_kt4_cloudru.py",
     "backend/tests/test_kt4_operator.py",
     "backend/tests/test_kt4_operator_integration.py",
@@ -76,6 +78,31 @@
     }
   },
   "links": [
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_single_request"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_negative"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_negative"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_deadline"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_tls_boundary"
+    },
     {
       "task": "3.2",
       "target": "sc017",
