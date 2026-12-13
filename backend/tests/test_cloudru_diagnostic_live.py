@@ -1,0 +1,366 @@
+import asyncio
+import hashlib
+import json
+import multiprocessing
+import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from time import time
+
+import httpx2
+import pytest
+from test_cloudru_diagnostic import PRIVATE, SECRET, SHA, Handler, answer
+
+from app import cloudru_diagnostic_live as live
+from app import logistics_agent_storage_posix as storage
+from app.cloudru_diagnostic import BLOCKED, REQUEST
+from app.logistics_agent_cloudru import ENDPOINT, DiagnosticTransport
+
+PERMIT = "e513ec72-3e35-49e7-bf59-47d5ba295ec4"
+BODY = "d5b65167930f223234cd0549aa235a37eb390601dd7fcfeb1cb23c6b92716444"
+Reports = dict[str, dict[str, object]]
+
+
+def invoke(handler: Handler) -> str:
+    return asyncio.run(
+        live.run(code_sha=SHA, permit=PERMIT, mock=httpx2.MockTransport(handler))
+    )
+
+
+@pytest.fixture
+def reports(monkeypatch: pytest.MonkeyPatch) -> Reports:
+    records: Reports = {}
+
+    @contextmanager
+    def files(sha: str, permit: str) -> Iterator[tuple[int, str, int]]:
+        if records:
+            raise PermissionError
+        yield 1, SECRET, int(time()) + 120
+
+    def save(fd: int, name: str, record: dict[str, object]) -> None:
+        assert name not in records
+        records[name] = record.copy()
+
+    monkeypatch.setattr(live, "_files", files)
+    monkeypatch.setattr(live, "_save", save)
+    return records
+
+
+def test_single_request(reports: Reports, capsys: pytest.CaptureFixture[str]) -> None:
+    seen = []
+
+    def send(req: httpx2.Request) -> httpx2.Response:
+        assert reports["spent.jsonl"]["category"] == "SPENT"
+        assert (
+            req.method == "POST"
+            and str(req.url)
+            == "https://foundation-models.api.cloud.ru/v1/chat/completions"
+        )
+        assert req.headers["authorization"] == "Bearer " + SECRET
+        assert "idempotency-key" not in req.headers and "cookie" not in req.headers
+        assert (
+            len(req.content) == 750 and hashlib.sha256(req.content).hexdigest() == BODY
+        )
+        data = json.loads(req.content)
+        assert data["model"] == "ai-sage/GigaChat3-10B-A1.8B"
+        assert (
+            not data["stream"]
+            and not data["parallel_tool_calls"]
+            and data["max_completion_tokens"] == 128
+        )
+        assert [tool["function"]["name"] for tool in data["tools"]] == ["get_order"]
+        assert all(value.encode() not in req.content for value in (SECRET, PERMIT, SHA))
+        seen.append(1)
+        return answer()
+
+    assert invoke(send) == "PROPOSAL_VALID"
+    report = reports["result.jsonl"]
+    assert report["permit_id"] == PERMIT and report["mode"] == "mock"
+    assert report["input_tokens"] == 1099 and report["output_tokens"] == 24
+    assert report["response_sha256"] == hashlib.sha256(PRIVATE.encode()).hexdigest()
+    assert report["reserve"] == "HELD_FULL"
+    assert invoke(send) == BLOCKED and seen == [1]
+    assert SECRET not in str(reports) and PRIVATE not in str(reports)
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("model", "UNKNOWN"),
+        ("tool", "REJECTED"),
+        ("args", "REJECTED"),
+        ("batch", "REJECTED"),
+        ("usage", "UNKNOWN_USAGE"),
+        ("timeout", "TIMEOUT"),
+        ("disconnect", "UNKNOWN"),
+        ("large", "UNKNOWN"),
+        ("307", "UNKNOWN"),
+        ("401", "CLOUD_HTTP_401"),
+        ("403", "CLOUD_HTTP_403"),
+        ("429", "CLOUD_HTTP_429"),
+        ("500", "CLOUD_HTTP_500"),
+        ("503", "CLOUD_HTTP_503"),
+    ],
+)
+def test_negative(
+    case: str, expected: str, reports: Reports, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = []
+
+    def send(req: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if case.isdigit():
+            return httpx2.Response(
+                int(case),
+                text=SECRET,
+                headers={"location": "https://other.invalid/" + PRIVATE},
+            )
+        if case == "timeout":
+            raise httpx2.ReadTimeout(SECRET)
+        if case == "disconnect":
+            raise httpx2.ReadError(PRIVATE)
+        if case == "large":
+            return httpx2.Response(200, content=b" " * 65537)
+        if case == "tool":
+            return httpx2.Response(
+                200, content=answer().content.replace(b"get_order", b"create_case")
+            )
+        return answer(case)
+
+    assert invoke(send) == expected
+    saved = json.dumps(reports)
+    assert invoke(send) == BLOCKED and calls == [1]
+    assert (
+        json.dumps(reports) == saved
+        and reports["result.jsonl"]["reserve"] == "HELD_FULL"
+    )
+    assert SECRET not in saved and PRIVATE not in saved
+    assert capsys.readouterr() == ("", "")
+
+
+def test_deadline(reports: Reports, monkeypatch: pytest.MonkeyPatch) -> None:
+    times = iter([0, 0, 1, 31, 31])
+    monkeypatch.setattr(live, "monotonic", lambda: next(times))
+    assert invoke(lambda _: pytest.fail("expired")) == "TIMEOUT"
+    assert reports["result.jsonl"]["reserve"] == "HELD_FULL"
+
+
+def test_model_pin(reports: Reports, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(live, "MODEL_ID", "openai/gpt-oss-120b")
+    assert invoke(lambda _: pytest.fail("fallback")) == BLOCKED
+    assert not reports
+
+
+def test_tunnel(monkeypatch: pytest.MonkeyPatch) -> None:
+    options: list[dict[str, object]] = []
+
+    def transport(**kwargs: object) -> httpx2.MockTransport:
+        options.append(kwargs)
+        return httpx2.MockTransport(lambda _: pytest.fail("forbidden request"))
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid")
+    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", transport)
+    tunnel = DiagnosticTransport(0, BODY, None)
+    assert options == [
+        dict(
+            uds="/run/kt4-cloud-live/egress.sock",
+            retries=0,
+            verify=True,
+            trust_env=False,
+            http2=False,
+        )
+    ]
+    from app.logistics_agent_cloudru import _payload
+    from app.logistics_agent_model import ModelUnavailable
+
+    for url, err in (
+        ("https://other.invalid/", ModelUnavailable),
+        (ENDPOINT, TimeoutError),
+    ):
+        request = httpx2.Request("POST", url, content=_payload(REQUEST))
+        with pytest.raises(err):
+            asyncio.run(tunnel.handle_async_request(request))
+
+
+def test_tls_boundary(monkeypatch: pytest.MonkeyPatch, reports: Reports) -> None:
+    import ssl
+
+    events: list[str] = []
+
+    class NoWire:
+        async def start_tls(
+            self, ssl_context: ssl.SSLContext, server_hostname: str, **kwargs: object
+        ) -> None:
+            assert (
+                ssl_context.check_hostname
+                and ssl_context.verify_mode == ssl.CERT_REQUIRED
+            )
+            events.append(server_hostname)
+            raise ssl.SSLCertVerificationError("synthetic failure")
+
+    async def connect(backend: object, path: str, **kwargs: object) -> NoWire:
+        events.append(path)
+        return NoWire()
+
+    async def deny(*args: object, **kwargs: object) -> None:
+        pytest.fail("direct TCP")
+
+    monkeypatch.setattr("httpcore2._backends.auto.AutoBackend.connect_tcp", deny)
+    monkeypatch.setattr(
+        "httpcore2._backends.auto.AutoBackend.connect_unix_socket", connect
+    )
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid")
+    assert asyncio.run(live.run(code_sha=SHA, permit=PERMIT)) == "UNKNOWN"
+    assert asyncio.run(live.run(code_sha=SHA, permit=PERMIT)) == BLOCKED
+    assert events == [
+        "/run/kt4-cloud-live/egress.sock",
+        "foundation-models.api.cloud.ru",
+    ]
+    assert reports["result.jsonl"]["reserve"] == "HELD_FULL"
+
+
+def configure(root: Path, patch: pytest.MonkeyPatch) -> None:
+    if sys.platform != "linux":
+        raise RuntimeError
+    patch.setattr(live, "CONTROL", root / "control")
+    patch.setattr(live, "STATE", root / "state")
+    patch.setattr(live, "OWNER", (os.geteuid(), os.getegid()))
+    # CI filesystems vary. Exercise the real descriptor checks, lock and fsync.
+    patch.setattr(storage, "_local_filesystem", lambda fd, path: None)
+    patch.setattr(live, "_ext4", lambda fd: None)
+
+
+@pytest.fixture
+def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    if sys.platform != "linux":
+        pytest.skip("Linux directory handles and flock required")
+    configure(tmp_path, monkeypatch)
+    live.STATE.mkdir(0o700)
+    live.CONTROL.mkdir(0o700)
+    for name, data in (
+        ("service.key", (SECRET + "\n").encode()),
+        ("live.allow", live._approval(SHA, PERMIT, int(time()) + 150)),
+    ):
+        path = live.CONTROL / name
+        path.write_bytes(data)
+        path.chmod(0o600)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "symlink",
+        "hardlink",
+        "directory",
+        "key",
+        "mode",
+        "expired",
+        "permit",
+        "sha",
+        "fsync",
+    ],
+)
+def test_denied(root: Path, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = live.CONTROL / "service.key"
+    permit = live.CONTROL / "live.allow"
+    if case == "symlink":
+        key.symlink_to(key.rename(root / "secret"))
+    elif case == "hardlink":
+        (root / "link").hardlink_to(key)
+    elif case == "directory":
+        live.STATE.symlink_to(live.STATE.rename(root / "state2"))
+    elif case == "key":
+        key.chmod(0o640)
+    elif case == "mode":
+        live.STATE.chmod(0o755)
+    elif case == "expired":
+        permit.write_bytes(live._approval(SHA, PERMIT, int(time()) - 1))
+    elif case == "sha":
+        permit.write_bytes(live._approval("b" * 40, PERMIT, int(time()) + 100))
+    elif case == "permit":
+        permit.write_bytes(b"OFFLINE")
+    else:
+
+        def fail(fd: int) -> None:
+            raise OSError
+
+        monkeypatch.setattr(os, "fsync", fail)
+    assert invoke(lambda _: pytest.fail("unexpected request")) == (
+        "UNKNOWN" if case == "fsync" else BLOCKED
+    )
+    assert invoke(lambda _: pytest.fail("replay")) == BLOCKED
+
+
+def child(root: Path, phase: str) -> None:
+    patch = pytest.MonkeyPatch()
+    configure(root, patch)
+
+    def audit(event: str, args: tuple[object, ...]) -> None:
+        if event in {"socket.connect", "socket.getaddrinfo", "sqlite3.connect"} or (
+            event == "open"
+            and any(
+                s in str(args[0]) for s in ("kt4-operator", "sqlite", "docker.sock")
+            )
+        ):
+            os._exit(5)
+
+    sys.addaudithook(audit)
+    if phase == "busy":
+        assert invoke(lambda _: pytest.fail("race")) == BLOCKED
+        return
+    save = live._save
+
+    def interrupt(fd: int, name: str, record: dict[str, object]) -> None:
+        if phase == "before":
+            os._exit(42)
+        save(fd, name, record)
+        if phase == "spent":
+            os._exit(42)
+
+    patch.setattr(live, "_save", interrupt)
+
+    def send(request: httpx2.Request) -> httpx2.Response:
+        assert (live.STATE / "spent.jsonl").exists()
+        (root / "sent").touch(exist_ok=False)
+        os._exit(42)
+
+    invoke(send)
+    pytest.fail("crash missed")
+
+
+def spawn(root: Path, phase: str, expected: int) -> None:
+    p = multiprocessing.get_context("spawn").Process(target=child, args=(root, phase))
+    p.start()
+    try:
+        p.join(12)
+        assert p.exitcode == expected
+    finally:
+        if p.is_alive():
+            p.kill()
+            p.join(5)
+        p.close()
+
+
+@pytest.mark.parametrize("phase", ["before", "spent", "sent"])
+def test_crash(root: Path, phase: str) -> None:
+    spawn(root, phase, 42)
+    assert (root / "sent").exists() == (phase == "sent")
+    assert not (live.STATE / "result.jsonl").exists()
+    if phase == "before":
+        assert invoke(lambda _: answer()) == "PROPOSAL_VALID"
+    else:
+        assert invoke(lambda _: pytest.fail("replay")) == BLOCKED
+
+
+def test_process_lock(root: Path) -> None:
+    with live._files(SHA, PERMIT):
+        spawn(root, "busy", 0)
+    assert invoke(lambda _: answer()) == "PROPOSAL_VALID"
+    original = {p.name: p.read_bytes() for p in live.STATE.iterdir()}
+    assert invoke(lambda _: pytest.fail("second")) == BLOCKED
+    assert {p.name: p.read_bytes() for p in live.STATE.iterdir()} == original
+    assert SECRET.encode() not in b"".join(original.values())

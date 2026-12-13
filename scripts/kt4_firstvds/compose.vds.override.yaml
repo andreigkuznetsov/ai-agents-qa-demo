@@ -1,0 +1,27 @@
+name: qa-kt4-31
+services:
+  operator:
+    profiles: [kt4-operator]
+    image: qa-kt4-31:__KT4_RELEASE_SHA__
+    container_name: qa-kt4-31-operator
+    user: "10001:10001"
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["umask 077; exec sleep infinity"]
+    environment:
+      PATH: /usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+    labels:
+      io.ai-agents-qa.task: kt4-31
+      org.opencontainers.image.revision: __KT4_RELEASE_SHA__
+    restart: "no"
+    read_only: true
+    privileged: false
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    volumes:
+      - type: bind
+        source: /var/lib/ai-agents-qa-demo/kt4-31/operator
+        target: /var/lib/kt4-operator
+        bind:
+          create_host_path: false
+          propagation: rprivate
