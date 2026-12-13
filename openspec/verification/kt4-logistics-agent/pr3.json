@@ -1,0 +1,332 @@
+{
+  "change_id": "kt4-logistics-agent",
+  "issue": 25,
+  "kind": "implementation",
+  "scope": [
+    "backend/app/cloudru_diagnostic.py",
+    "backend/app/cloudru_diagnostic_live.py",
+    "backend/app/logistics_agent_cli.py",
+    "backend/app/logistics_agent_cloudru.py",
+    "backend/app/logistics_agent_executor.py",
+    "backend/app/logistics_agent_journal.py",
+    "backend/app/logistics_agent_model.py",
+    "backend/app/logistics_agent_observer.py",
+    "backend/tests/test_cloudru_diagnostic.py",
+    "backend/tests/test_cloudru_diagnostic_live.py",
+    "backend/tests/test_kt4_cloudru.py",
+    "backend/tests/test_kt4_operator.py",
+    "backend/tests/test_kt4_operator_integration.py",
+    "docs/development/kt4-cloudru-diagnostic.md",
+    "openspec/changes/kt4-logistics-agent/tasks.md",
+    "openspec/verification/kt4-logistics-agent/firstvds-3.1.md",
+    "openspec/verification/kt4-logistics-agent/pr3.json",
+    "scripts/kt4_firstvds/check_environment.py",
+    "scripts/kt4_firstvds/compose.vds.override.yaml",
+    "scripts/tests/test_kt4_firstvds_environment.py"
+  ],
+  "tasks": ["3.1", "3.2", "3.4", "3.5"],
+  "targets": {
+    "sc003": {
+      "requirement": "AC-LAG-002",
+      "scenario": "SC-LAG-003",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc010": {
+      "requirement": "AC-LAG-005",
+      "scenario": "SC-LAG-010",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc011": {
+      "requirement": "AC-LAG-005",
+      "scenario": "SC-LAG-011",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc016": {
+      "requirement": "AC-LAG-008",
+      "scenario": "SC-LAG-016",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc017": {
+      "requirement": "AC-LAG-009",
+      "scenario": "SC-LAG-017",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc018": {
+      "requirement": "AC-LAG-009",
+      "scenario": "SC-LAG-018",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc019": {
+      "requirement": "AC-LAG-010",
+      "scenario": "SC-LAG-019",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc020": {
+      "requirement": "AC-LAG-010",
+      "scenario": "SC-LAG-020",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc021": {
+      "requirement": "AC-LAG-011",
+      "scenario": "SC-LAG-021",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    },
+    "sc022": {
+      "requirement": "AC-LAG-011",
+      "scenario": "SC-LAG-022",
+      "spec": "openspec/changes/kt4-logistics-agent/specs/logistics-agent/spec.md"
+    }
+  },
+  "links": [
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_single_request"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_unknown_reason"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_http_framing"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_auto_contract"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_relay_failure"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_tls_relay"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_negative"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_negative"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_deadline"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic_live.py::test_tls_boundary"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "manual": "docs/development/kt4-cloudru-diagnostic.md"
+    },
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_cloudru_diagnostic.py::test_exact_request"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_cloudru_diagnostic.py::test_rejected_or_unknown"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic.py::test_deadline_before_http"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_cloudru_diagnostic.py::test_rejected_or_unknown"
+    },
+    {
+      "task": "3.1",
+      "target": "sc010",
+      "manual": "openspec/verification/kt4-logistics-agent/firstvds-3.1.md"
+    },
+    {
+      "task": "3.1",
+      "target": "sc011",
+      "manual": "openspec/verification/kt4-logistics-agent/firstvds-3.1.md"
+    },
+    {
+      "task": "3.1",
+      "target": "sc021",
+      "manual": "openspec/verification/kt4-logistics-agent/firstvds-3.1.md"
+    },
+    {
+      "task": "3.1",
+      "target": "sc022",
+      "manual": "openspec/verification/kt4-logistics-agent/firstvds-3.1.md"
+    },
+    {
+      "task": "3.1",
+      "target": "sc021",
+      "test": "scripts/tests/test_kt4_firstvds_environment.py::TestFirstVDSEnvironment::test_firstvds_requires_compose_path_instead_of_inherited_path"
+    },
+    {
+      "task": "3.1",
+      "target": "sc021",
+      "test": "scripts/tests/test_kt4_firstvds_environment.py::TestFirstVDSEnvironment::test_firstvds_rejects_noncanonical_path"
+    },
+    {
+      "task": "3.1",
+      "target": "sc021",
+      "test": "scripts/tests/test_kt4_firstvds_environment.py::TestFirstVDSEnvironment::test_firstvds_rejects_missing_duplicate_or_extra_environment"
+    },
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_kt4_cloudru.py::test_serialized_cloud_profile"
+    },
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_kt4_cloudru.py::test_two_trusted_contexts"
+    },
+    {
+      "task": "3.2",
+      "target": "sc003",
+      "test": "backend/tests/test_kt4_cloudru.py::test_executor_cloud_policy"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_kt4_cloudru.py::test_executor_cloud_policy"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_kt4_cloudru.py::test_clarify_no_tools"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_kt4_cloudru.py::test_untrusted_response"
+    },
+    {
+      "task": "3.2",
+      "target": "sc016",
+      "test": "backend/tests/test_kt4_cloudru.py::test_invalid_usage_rejects_proposal"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_cloudru.py::test_single_request_no_redirect_or_retry"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_cloudru.py::test_no_default_or_unbounded_call"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_cloudru.py::test_six_cloud_calls_only"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_cloudru.py::test_executor_cloud_policy"
+    },
+    {
+      "task": "3.4",
+      "target": "sc021",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_exit_codes"
+    },
+    {
+      "task": "3.4",
+      "target": "sc021",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_preflight_guards"
+    },
+    {
+      "task": "3.4",
+      "target": "sc021",
+      "test": "backend/tests/test_kt4_operator.py::test_private_report_is_exclusive_utf8_with_lf"
+    },
+    {
+      "task": "3.4",
+      "target": "sc021",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_blocks_wire_logging_before_io"
+    },
+    {
+      "task": "3.5",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_executor_policy.py::test_independent_call_limits"
+    },
+    {
+      "task": "3.5",
+      "target": "sc017",
+      "test": "backend/tests/test_kt4_executor_policy.py::test_post_reserves_shared_tool_slot"
+    },
+    {
+      "task": "3.5",
+      "target": "sc018",
+      "test": "backend/tests/test_kt4_executor_policy.py::test_executor_time_and_reserve"
+    },
+    {
+      "task": "3.5",
+      "target": "sc018",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_spend_reserve_and_history"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_exit_codes"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_unknown_attempt_and_redelivery"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_invalid_attempt_before_io"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_direct_executor_generates_attempt_ids"
+    },
+    {
+      "task": "3.5",
+      "target": "sc019",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_sink_failure_excludes_pass"
+    },
+    {
+      "task": "3.5",
+      "target": "sc020",
+      "test": "backend/tests/test_kt4_operator.py::test_group_independent_attempts"
+    },
+    {
+      "task": "3.5",
+      "target": "sc020",
+      "test": "backend/tests/test_kt4_operator.py::test_operator_recovers_interrupted_attempt_without_calls"
+    },
+    {
+      "task": "3.5",
+      "target": "sc020",
+      "test": "backend/tests/test_kt4_operator.py::test_cli_attempt_collision"
+    },
+    {
+      "task": "3.5",
+      "target": "sc020",
+      "test": "backend/tests/test_kt4_operator.py::test_unknown_attempt_and_redelivery"
+    }
+  ]
+}

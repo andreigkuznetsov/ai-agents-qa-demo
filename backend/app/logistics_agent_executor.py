@@ -1,6 +1,7 @@
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from enum import Enum
 from time import monotonic, monotonic_ns
 from typing import Literal
 from uuid import UUID, uuid4
@@ -72,6 +73,10 @@ class ProposalRejected(Exception):
     pass
 
 
+class _AttemptDefault(Enum):
+    GENERATE = "generate"
+
+
 class ModelStopped(Exception):
     pass
 
@@ -91,8 +96,15 @@ class OperationExecutor:
         context: TrustedContext,
         text: str,
         *,
+        attempt_id: UUID | _AttemptDefault = _AttemptDefault.GENERATE,
         test_transport: httpx2.AsyncBaseTransport | None = None,
     ) -> ExecutionResult:
+        if attempt_id is _AttemptDefault.GENERATE:
+            attempt = uuid4()
+        elif type(attempt_id) is UUID:
+            attempt = attempt_id
+        else:
+            raise TypeError("INVALID_ATTEMPT_ID")
         budget = CallBudget(self.timeout, self.limits, self.clock)
         if self.evidence is None:
             return await self._execute(
@@ -105,7 +117,6 @@ class OperationExecutor:
                 budget,
             )
         sink, evidence = self.evidence
-        attempt = uuid4()
         started = monotonic_ns()
         incomplete = False
 
