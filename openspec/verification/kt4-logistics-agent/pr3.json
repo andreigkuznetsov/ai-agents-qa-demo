@@ -24,6 +24,12 @@
     "scripts/kt4_attest_v3/attest.py",
     "scripts/kt4_attest_v3/host.py",
     "scripts/tests/test_kt4_attest_v3.py",
+    "scripts/kt4_slot2/release.py",
+    "scripts/kt4_slot2/worker.py",
+    "scripts/kt4_slot2/Dockerfile",
+    "scripts/kt4_slot2/compose.yaml",
+    "scripts/kt4_slot2/README.md",
+    "scripts/tests/test_kt4_slot2.py",
     "scripts/kt4_firstvds/check_environment.py",
     "scripts/kt4_firstvds/compose.vds.override.yaml",
     "scripts/tests/test_kt4_firstvds_environment.py"
@@ -91,6 +97,46 @@
       "task": "3.2",
       "target": "sc017",
       "test": "scripts/tests/test_kt4_attest_v3.py::Migration::test_preserve"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_slot2.py::Slot::test_race"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_slot2.py::Slot::test_sent"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_slot2.py::Slot::test_crash"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_slot2.py::Slot::test_unknown"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_slot2.py::Slot::test_timeout"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_slot2.py::Slot::test_receipt"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_slot2.py::Slot::test_relay_failure"
+    },
+    {
+      "task": "3.2",
+      "target": "sc017",
+      "test": "scripts/tests/test_kt4_slot2.py::Slot::test_exchange"
     },
     {
       "task": "3.2",

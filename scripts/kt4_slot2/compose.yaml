@@ -1,0 +1,59 @@
+{
+  "name": "qa-kt4-cloudru-slot2",
+  "services": {
+    "probe": {
+      "image": "qa-kt4-slot2:bdab9369784f",
+      "container_name": "qa-kt4-cloudru-slot2-probe",
+      "pull_policy": "never",
+      "user": "10004:10004",
+      "network_mode": "none",
+      "privileged": false,
+      "read_only": true,
+      "restart": "no",
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "entrypoint": [
+        "/usr/bin/sleep"
+      ],
+      "command": [
+        "infinity"
+      ],
+      "labels": {
+        "org.opencontainers.image.revision": "5c5e5e50113d4e49051a7d311807394c6a677924",
+        "io.kt4.purpose": "diagnostic-slot2"
+      },
+      "ulimits": {
+        "core": {
+          "soft": 0,
+          "hard": 0
+        }
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "/var/lib/ai-agents-qa-demo/kt4-cloud-slot2/state",
+          "target": "/var/lib/kt4-second",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false,
+            "propagation": "rprivate"
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/var/lib/ai-agents-qa-demo/kt4-cloud-slot2/relay",
+          "target": "/run/kt4-cloud-live",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false,
+            "propagation": "rprivate"
+          }
+        }
+      ]
+    }
+  }
+}
