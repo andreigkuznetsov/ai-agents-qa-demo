@@ -171,6 +171,12 @@ def setup(base, seal, public):
         if "installed" not in os.listdir(fd):
             put(fd, "installed", config)
         need(fetch(fd, "installed") == config and set(os.listdir(fd)) == set(names))
+        print(
+            "installed_sha256="
+            + v.digest(read(fd, "installed"))
+            + " owners_sha256="
+            + config["owner"]
+        )
         os.fsync(fd)
 
 
@@ -656,6 +662,10 @@ def report(fd, token, rc=None, output=None):
     }
     if category != "UNKNOWN":
         del result["failure_code"]
+    if rc == "snapshot":
+        # Schema validation only. No assertion about actual process exit.
+        rc = int(category != "PROPOSAL_VALID")
+        output = (category + "\n").encode()
     v.outcome(result, rc, output, None, token)
     return data
 
@@ -735,8 +745,22 @@ def once(fd, row):
             "category": data["category"],
             "relay": relay,
         }
-    except BaseException:
-        result = {"category": "TIMEOUT" if time.monotonic() >= deadline else "UNKNOWN"}
+    except BaseException as exc:
+        overdue = time.monotonic() >= deadline
+        reason = (
+            "DEADLINE"
+            if overdue
+            else "CHANNEL"
+            if isinstance(exc, OSError)
+            else "UNCONFIRMED"
+        )
+        result = {
+            "category": "TIMEOUT" if overdue else "UNKNOWN",
+            "failure_code": reason,
+            "duration_ms": int((time.monotonic() - deadline + 30) * 1000),
+            "reserve": "HELD_FULL",
+            "receipt": False,
+        }
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
     put(fd, "terminal", result)
@@ -748,17 +772,32 @@ def status(fd):
     token = fetch(fd, "attempt")
     need(token == fetch(fd, "authorized")[0])
     print("attempt=spent reserve=HELD_FULL")
-    result = fetch(fd, "terminal")
+    result = fetch(fd, "terminal") if "terminal" in os.listdir(fd) else {}
     if "report" not in result:
-        need(result in ({"category": "UNKNOWN"}, {"category": "TIMEOUT"}))
-        print("host=" + result["category"])
+        if result:
+            need(
+                result["category"] in ("UNKNOWN", "TIMEOUT")
+                and result["failure_code"] in ("DEADLINE", "CHANNEL", "UNCONFIRMED")
+            )
+            need(type(result["duration_ms"]) is int and result["duration_ms"] >= 0)
+            print(
+                "host="
+                + result["category"]
+                + " failure_code="
+                + result["failure_code"]
+                + " duration_ms="
+                + str(result["duration_ms"])
+            )
+        else:
+            print("host=UNKNOWN missing_terminal")
+        data = report(fd, token, "snapshot")
+        print("unconfirmed_worker=" + v.encode(data).decode().strip())
+        print("result_sha256=" + v.digest(v.encode(data)))
         raise RuntimeError("unconfirmed")
-    with v.folder(fd, "state", UID) as state:
-        raw = v.read(state, "result.jsonl", UID)[0]
-    need(v.digest(raw) == result["report"])
-    category = result["category"]
-    data = report(
-        fd, token, int(category != "PROPOSAL_VALID"), (category + "\n").encode()
+    data = report(fd, token, "snapshot")
+    need(
+        data["category"] == result["category"]
+        and v.digest(v.encode(data)) == result["report"]
     )
     print(v.encode(data).decode().strip())
     print("result_sha256=" + result["report"])
@@ -829,6 +868,12 @@ def action(fd, base, name, args):
         need(docker("start", row["Id"]) == row["Id"])
     row = runtime(fd)
     if name in ("start", "check"):
+        print(
+            "installed_sha256="
+            + v.digest(read(fd, "installed"))
+            + " owners_sha256="
+            + v.digest(read(fd, "owners"))
+        )
         print(
             "cid="
             + row["Id"]

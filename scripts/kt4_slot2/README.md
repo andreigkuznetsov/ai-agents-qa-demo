@@ -96,6 +96,12 @@ bash run-slot2.sh audit
 
 Install допускает продолжение полного корректного префикса с тем же владельцем до create. Частичная запись, create-start без cid, истекший цикл, перезагрузка после cycle или зависшие сокеты требуют разбора и отдельного согласования. При рестарте до cycle разрешены повторные audit и start для того же зарегистрированного CID. Перезагрузка после attempt расход не отменяет. Откат ограничен остановкой и отзывом ключа. Удаления, reset и перехода к первому слоту нет.
 
+После ошибки канала status может дополнительно вывести unconfirmed_worker и контрольную сумму. Это показание из файла worker, без подтверждения от процесса Docker. Приоритет имеет UNKNOWN или TIMEOUT хоста, status завершится FAIL. Сравнивать installed_sha256 и owners_sha256 при install и check. Для независимой проверки owners_sha256 вычислить на станции владельца сумму строки с LF.
+
+```sh
+printf 'owner namespaces="kt4-cloud-slot2-v1" ssh-ed25519 %s\n' "$(awk '{print $2}' ./owner-slot2.pub)" | sha256sum
+```
+
 ## Воспроизведение без сети
 
 В изолированной Linux-фикстуре на ext4 с Python 3.12, OpenSSL и OpenSSH из корня checkout выполнить `python3 -B -m unittest discover -s scripts/tests -p 'test_kt4*py' -v`. Для проверки владельцев и брокера нужна изолированная root-фикстура. Пропуски учитывать отдельно.
@@ -106,7 +112,7 @@ Install допускает продолжение полного коррект�
 | Установка, reboot, старый ключ и UUID, образ | test_interrupted, test_binding, test_old_key |
 | Подпись, UDS, брокер и частичный ответ | test_signature, test_broker, test_exchange |
 | Аварии и терминальность | test_crash, test_sent, test_timeout, test_unknown |
-| Согласование результата | test_receipt, Contract, backend/tests/test_cloudru_diagnostic_live.py |
+| Согласование результата | test_receipt, test_relay_failure, Contract, backend/tests/test_cloudru_diagnostic_live.py |
 | Реальный локальный TLS, EOF, давление, EPIPE | LocalTLS, backend/tests/test_kt4_cloudru.py |
 
 Синтетические тесты не доказывают готовность конкретного хоста, переносимость Docker save между версиями Engine, стойкость при физической потере питания или ответ провайдера.

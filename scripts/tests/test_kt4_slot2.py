@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import io
 import os
 import signal
 import socket
@@ -129,14 +130,17 @@ class Slot(unittest.TestCase):
     def test_signature(self):
         if not Path("/usr/bin/ssh-keygen").exists():
             self.skipTest("OpenSSH required")
-        self.prepare()
         m = self.m
+        path = str(self.f.root / "example")
+        m.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path])
+        self.public = Path(path + ".pub").read_text().split()[1]
+        public = m.signers(self.public)
+        self.prepare()
+        if os.getuid():
+            v.put(self.fd, "owners", public)
         data = m.challenge(
             self.fd, "8.8.8.8", str(uuid.uuid4()), str(uuid.uuid4()), m.clock()
         )
-        path = str(self.f.root / "example")
-        m.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path])
-        public = m.signers(Path(path + ".pub").read_text().split()[1])
         sig = m.run(
             ["/usr/bin/ssh-keygen", "-Y", "sign", "-n", m.NS, "-f", path],
             data=v.encode(data),
@@ -144,6 +148,80 @@ class Slot(unittest.TestCase):
         m.verify_signature(public, sig, v.encode(data))
         with self.assertRaises(subprocess.CalledProcessError):
             m.verify_signature(public, sig, v.encode({**data, "post": 2}))
+
+        m.put(self.fd, "challenge", data)
+        v.put(self.fd, "signed", sig)
+        with (
+            patch.object(
+                socket, "getaddrinfo", return_value=[(0, 0, 0, "", (data["ip"], 443))]
+            ),
+            patch.object(socket, "socket") as tcp,
+            patch.object(m.ssl, "create_default_context") as context,
+        ):
+            context.return_value.wrap_socket.return_value.__enter__.return_value.getpeercert.return_value = b"test"
+            m.dns(self.fd)
+            m.tls(self.fd)
+            tcp.return_value.__enter__.return_value.connect.assert_called_once_with(
+                (data["ip"], 443)
+            )
+        ip, token = m.attested(self.fd)
+        m.put(self.fd, "holder", [123, 456, token, m.clock()])
+        with patch.object(m, "custody") as take:
+            m.authorize(self.fd)
+            take.assert_called_once_with(self.fd, "authorize", token)
+        self.assertEqual(m.permit(self.fd), (ip, token))
+        now = m.clock()
+        with (
+            patch.object(m, "clock", return_value=[*now[:2], "other-boot"]),
+            self.assertRaises(RuntimeError),
+        ):
+            m.permit(self.fd)
+        with (
+            patch.object(m, "custody", side_effect=ConnectionResetError),
+            self.assertRaises(RuntimeError),
+        ):
+            m.once(self.fd, self.row)
+        self.assertEqual(m.fetch(self.fd, "attempt"), token)
+        with self.assertRaises(RuntimeError):
+            m.once(self.fd, self.row)
+
+    def test_relay_failure(self):
+        self.prepare()
+        m = self.m
+        m.put(self.fd, "authorized", [TOKEN])
+
+        def drop(*_):
+            base = dict(
+                spent=True,
+                reserve="HELD_FULL",
+                approval_sha256=TOKEN,
+                body_sha256=v.BODY,
+            )
+            with v.folder(self.fd, "state", m.UID) as state:
+                m.put(state, "spent.jsonl", dict(base, category="SPENT"))
+                m.put(
+                    state,
+                    "result.jsonl",
+                    dict(
+                        base,
+                        category="UNKNOWN",
+                        failure_code="READ",
+                        duration_ms=100,
+                        receipt=False,
+                        http_status=200,
+                    ),
+                )
+            raise BrokenPipeError("sensitive")
+
+        with self.assertRaises(RuntimeError):
+            self.call(drop)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(RuntimeError):
+            m.status(self.fd)
+        self.assertIn("host=UNKNOWN failure_code=CHANNEL", output.getvalue())
+        self.assertIn('"failure_code":"READ"', output.getvalue())
+        self.assertNotIn("sensitive", output.getvalue())
+        self.no_retry()
 
     def test_broker(self):
         if os.getuid():
